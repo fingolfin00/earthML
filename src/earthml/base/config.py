@@ -30,12 +30,14 @@ def get_experiment_configs(
 
             actual = getattr(s, name)
 
-            if isinstance(expected, Sequence) and not isinstance(expected, (str, bytes)):
+            if isinstance(expected, (set, frozenset)):
                 if actual not in expected:
                     break
-            else:
-                if actual != expected:
+            elif isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
+                if tuple(actual) != tuple(expected):
                     break
+            elif actual != expected:
+                break
         else:
             matching_settings.append(s)
 
