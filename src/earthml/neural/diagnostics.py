@@ -113,9 +113,7 @@ def diagnostics(
         )
 
     if preds.ndim != 4:
-        raise ValueError(
-            "diagnostics expects tensors shaped (N, C, H, W)."
-        )
+        raise ValueError("diagnostics expects tensors shaped (N, C, H, W)")
 
     if baseline is not None and baseline.shape != target.shape:
         raise ValueError(
@@ -156,11 +154,7 @@ def diagnostics(
             latitudes,
         )
 
-        skill_vs_baseline = (
-            1.0
-            - model_mse
-            / baseline_mse.clamp_min(eps)
-        )
+        skill_vs_baseline = 1.0 - model_mse / baseline_mse.clamp_min(eps)
 
     bias = masked_geo_bias(
         preds,
@@ -210,7 +204,7 @@ def diagnostics(
     # ==========================================================
     # Per-grid diagnostics
     #
-    # Reduce only over N.
+    # Reduce only over N
     #
     # Result shape:
     #     (C, H, W)
@@ -404,6 +398,73 @@ def diagnostics(
     )
 
     # ==========================================================
+    # Baseline sample/timestep improvement
+    # ==========================================================
+
+    improved_sample_fraction = None
+    improved_sample_area_fraction = None
+
+    if baseline is not None:
+        weights = torch.cos(
+            torch.deg2rad(latitudes.to(
+                device=preds.device,
+                dtype=preds.dtype,
+            ))
+        ).clamp_min(0)
+
+        weights = weights.view(1, 1, -1, 1)
+
+        valid_weights = weights * valid.to(preds.dtype)
+
+        model_error_sq = (preds - target).square()
+        baseline_error_sq = (baseline - target).square()
+
+        reduce_dims = (1, 2, 3)
+
+        weight_sum = valid_weights.sum(dim=reduce_dims)
+        valid_samples = weight_sum > 0
+
+        model_sample_mse = (
+            (model_error_sq * valid_weights).sum(dim=reduce_dims)
+            / weight_sum.clamp_min(eps)
+        )
+
+        baseline_sample_mse = (
+            (baseline_error_sq * valid_weights).sum(dim=reduce_dims)
+            / weight_sum.clamp_min(eps)
+        )
+
+        improved_samples = (
+            (model_sample_mse < baseline_sample_mse)
+            & valid_samples
+        )
+
+        improved_sample_fraction = (
+            improved_samples.sum()
+            / valid_samples.sum().clamp_min(1)
+        )
+
+        # Area improved at each sample, then averaged
+        improved_points = (
+            (model_error_sq < baseline_error_sq)
+            & valid
+        )
+
+        improved_area_per_sample = (
+            (
+                improved_points.to(preds.dtype)
+                * valid_weights
+            ).sum(dim=reduce_dims)
+            / weight_sum.clamp_min(eps)
+        )
+
+        improved_sample_area_fraction = (
+            improved_area_per_sample[valid_samples].mean()
+            if valid_samples.any()
+            else preds.new_tensor(float("nan"))
+        )
+
+    # ==========================================================
     # Output
     # ==========================================================
 
@@ -414,58 +475,38 @@ def diagnostics(
     }
 
     spatial = {
-        "Bias map |mean|": float(
-            bias_map_abs_mean
-        ),
-        "Bias map max |.|": float(
-            bias_map_abs_max
-        ),
-        "cRMSE map mean": float(
-            crmse_map_mean
-        ),
-        "Target mean-map |mean|": float(
-            target_mean_map_abs_mean
-        ),
-        "Prediction mean-map |mean|": float(
-            prediction_mean_map_abs_mean
-        ),
-        "Target std-map mean": float(
-            target_std_map_mean
-        ),
-        "Prediction std-map mean": float(
-            prediction_std_map_mean
-        ),
-        "Std-ratio map mean": float(
-            std_ratio_map_mean
-        ),
-        "Temporal CC map mean": float(
-            temporal_corr_map_mean
-        ),
+        "Bias map |mean|": float(bias_map_abs_mean),
+        "Bias map max |.|": float(bias_map_abs_max),
+        "cRMSE map mean": float(crmse_map_mean),
+        "Target mean-map |mean|": float(target_mean_map_abs_mean),
+        "Prediction mean-map |mean|": float(prediction_mean_map_abs_mean),
+        "Target std-map mean": float(target_std_map_mean),
+        "Prediction std-map mean": float(prediction_std_map_mean),
+        "Std-ratio map mean": float(std_ratio_map_mean),
+        "Temporal CC map mean": float(temporal_corr_map_mean),
     }
 
     if baseline_mse is not None:
-        overall["Baseline MSE"] = float(
-            baseline_mse
-        )
+        overall["Baseline MSE"] = float(baseline_mse)
 
     if skill_vs_baseline is not None:
-        overall["Skill vs baseline"] = float(
-            skill_vs_baseline
-        )
+        overall["Skill vs baseline"] = float(skill_vs_baseline)
 
     if improved_grid_fraction is not None:
-        spatial["Improved grid cells [%]"] = (
-            100.0
-            * float(improved_grid_fraction)
-        )
+        spatial["Improved grid cells [%]"] = 100.0 * float(improved_grid_fraction)
 
     if improved_area_fraction is not None:
-        spatial["Improved area [%]"] = (
-            100.0
-            * float(improved_area_fraction)
-        )
+        spatial["Improved area [%]"] = 100.0 * float(improved_area_fraction)
 
-    return {
+    temporal = {}
+
+    if improved_sample_fraction is not None:
+        temporal["Improved samples [%]"] = 100.0 * float(improved_sample_fraction)
+
+    if improved_sample_area_fraction is not None:
+        temporal["Mean improved area per sample [%]"] = 100.0 * float(improved_sample_area_fraction)
+
+    result = {
         "Overall": overall,
         "Distribution": {
             "Target mean": float(target_mean),
@@ -476,3 +517,8 @@ def diagnostics(
         },
         "Spatial": spatial,
     }
+
+    if temporal:
+        result["Temporal"] = temporal
+
+    return result
