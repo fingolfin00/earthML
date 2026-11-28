@@ -1778,9 +1778,6 @@ def calculate_metrics(
             fair_correction=fair_correction,
         ).expand_dims({period_dim: ["all"]})
 
-        if time_dim not in valid_dims:
-            return all_dims_metrics
-
         results.append(all_dims_metrics)
 
     for period in clim_period_range:
