@@ -246,10 +246,17 @@ def calculate_save_and_subset_climatologies(
     clim_time_range = time_range or (s.train_start, s.train_end)
     region_label = s.region_name or "global"
 
-    start_label = pd.Timestamp(clim_time_range[0]).strftime("%Y%m%d")
-    end_label = pd.Timestamp(clim_time_range[1]).strftime("%Y%m%d")
+    start_label = pd.Timestamp(clim_time_range[0]).strftime("%Y%m%dT%H%M%S")
+    end_label = pd.Timestamp(clim_time_range[1]).strftime("%Y%m%dT%H%M%S")
 
     clim_label = f"{clim_period}_{start_label}_{end_label}"
+
+    if rolling_window is not None:
+        clim_label += (
+            f"_rw{rolling_window}"
+            f"_rc{int(rolling_center)}"
+            f"_rm{rolling_min_periods}"
+        )
 
     # Original forecast climatology
     fc_path = s.input_fc
@@ -277,21 +284,38 @@ def calculate_save_and_subset_climatologies(
         raise FileNotFoundError(f"Couldn't find analysis dataset {an_path}")
 
     # Corrected forecast climatology
-    train_pred_path = s.output_dir / "train_corrected.zarr"
-    train_pred_clim_path = (
+    mlfc_clim_path = (
         s.output_clim_dir
-        / f"train_corrected_{clim_label}_climatology.zarr"
+        / f"corrected_{clim_label}_climatology.zarr"
+    )
+
+    has_mlfc = any(
+        path.exists()
+        for path in (
+            s.output_mlfc_train,
+            s.output_mlfc_val,
+            s.output_mlfc_test,
+        )
     )
 
     s.make_dirs()
 
-    need_base_clim = force or not fc_clim_path.exists() or not an_clim_path.exists()
-    need_mlfc_clim = force or not train_pred_clim_path.exists()
+    need_base_clim = (
+        force
+        or not fc_clim_path.exists()
+        or not an_clim_path.exists()
+    )
+
+    need_mlfc_clim = has_mlfc and (
+        force
+        or not mlfc_clim_path.exists()
+    )
 
     need_input_data = need_base_clim or need_mlfc_clim
 
+    mlfc = None
     if need_input_data:
-        fc, an, _ = get_and_subset_datasets(
+        fc, an, mlfc = get_and_subset_datasets(
             s,
             leadtime_units=leadtime_units,
             lat_range=lat_range,
@@ -308,33 +332,91 @@ def calculate_save_and_subset_climatologies(
         an = an[s.var_file_an]
 
     mlfc_clim = None
-    if train_pred_path.exists():
+    if has_mlfc:
         if need_mlfc_clim:
-            print("Save ML-corrected forecast climatology to:", train_pred_clim_path.name)
+            if mlfc is None:
+                raise ValueError(
+                    "Corrected forecast datasets exist "
+                    "but could not be loaded."
+                )
 
-            train_pred = open_zarr(train_pred_path)
+            time_dim = mlfc.earthml.guessed_dims.time
+
+            if time_dim is None:
+                raise ValueError(
+                    "Could not determine MLFC time dimension."
+                )
+
+            if mlfc.sizes[time_dim] == 0:
+                raise ValueError(
+                    "No MLFC samples available for the requested "
+                    f"climatology period: {clim_time_range}"
+                )
+
+            # Ensure MLFC covers the same initialization times as FC.
+            fc_time_dim = fc.earthml.guessed_dims.time
+
+            fc_times = pd.DatetimeIndex(
+                fc[fc_time_dim].values
+            )
+
+            mlfc_times = pd.DatetimeIndex(
+                mlfc[time_dim].values
+            )
+
+            missing_times = fc_times.difference(mlfc_times)
+
+            if len(missing_times) > 0:
+                raise ValueError(
+                    f"MLFC is missing {len(missing_times)} "
+                    "initialization timestamps required for "
+                    "the requested climatology period "
+                    f"{clim_time_range}. "
+                    f"First missing timestamp: {missing_times[0]}"
+                )
+
+            mlfc = mlfc.sel(
+                {time_dim: fc_times.values}
+            )
+
+            print(
+                "Save ML-corrected forecast climatology to:",
+                mlfc_clim_path.name,
+            )
 
             with ProgressBar():
                 mlfc_clim = calculate_climatology(
-                    train_pred[s.var_fc],
-                    time_dim=train_pred.earthml.guessed_dims.time,
+                    mlfc[s.var_fc],
+                    time_dim=time_dim,
                     clim_period=clim_period,
                     rolling_window=rolling_window,
                     rolling_center=rolling_center,
                     rolling_min_periods=rolling_min_periods,
                 ).compute()
 
-            mlfc_clim_ds = mlfc_clim.to_dataset(name=s.var_file_fc)
+            mlfc_clim_ds = mlfc_clim.to_dataset(
+                name=s.var_file_fc
+            )
+
             mlfc_clim_ds = save_zarr(
                 mlfc_clim_ds,
-                train_pred_clim_path,
-                safe_chunk_spec(mlfc_clim_ds, train_pred.unify_chunks()),
+                mlfc_clim_path,
+                safe_chunk_spec(
+                    mlfc_clim_ds,
+                    mlfc.unify_chunks(),
+                ),
             )
-            mlfc_clim = mlfc_clim_ds[s.var_fc]
+
+            mlfc_clim = mlfc_clim_ds[s.var_file_fc]
+
         else:
-            mlfc_clim = open_zarr_var(train_pred_clim_path, s.var_fc)
+            mlfc_clim = open_zarr_var(
+                mlfc_clim_path,
+                s.var_file_fc,
+            )
+
     else:
-        print(f"Skipping ML-corrected forecast climatology")
+        print("Skipping ML-corrected forecast climatology")
 
     if need_base_clim:
         print("Save original forecast climatology to:", fc_clim_path.name)
