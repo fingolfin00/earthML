@@ -1,12 +1,17 @@
-from pathlib import Path
-from typing import Literal, Sequence
+from __future__ import annotations
 
-import joblib, torch
+from pathlib import Path
+from typing import Literal, Sequence, TYPE_CHECKING
+
+import joblib
+import torch
 
 from ..logging import get_logger
-from ..base import NormalizationMode
-from .dataset import XarrayDataset, XarraySubset
+from ..base.definitions import NormalizationMode
 
+if TYPE_CHECKING:
+    from ..base.settings import Settings
+    from .dataset import XarrayDataset, XarraySubset
 
 logger = get_logger(__name__)
 
@@ -748,3 +753,246 @@ class MonthlyNormalize(Normalize):
             tensor,
             restored,
         )
+
+# ======================================================
+# Utils
+# ======================================================
+
+def resolve_target_sample_kwargs(
+    dataset: XarrayDataset | XarraySubset,
+    normalize_input: Normalize | None,
+    normalize_target: Normalize,
+    idx: int | None = None,
+    *,
+    sample_target_mean: Literal["input", "target"] | None = None,
+    sample_target_std: Literal["input", "target"] | None = None,
+) -> dict[str, torch.Tensor]:
+    """Resolve target normalization statistics for one or all samples."""
+
+    if not normalize_target.uses_sample_stats:
+        return {}
+
+    mean_source = (
+        dataset.sample_target_mean
+        if sample_target_mean is None
+        else sample_target_mean
+    )
+
+    std_source = (
+        dataset.sample_target_std
+        if sample_target_std is None
+        else sample_target_std
+    )
+
+    use_sample_mean = normalize_target.mean_spec == "sample"
+    use_sample_std = normalize_target.std_spec == "sample"
+
+    input_mean = input_std = None
+    target_mean = target_std = None
+
+    # ------------------------------------------------------
+    # Input-derived sample statistics
+    # ------------------------------------------------------
+
+    if normalize_input is None:
+        raise ValueError("Input normalizer is required for input-derived target sample statistics")
+
+    if (
+        (use_sample_mean and mean_source == "input")
+        or (use_sample_std and std_source == "input")
+    ):
+        x = dataset.x if idx is None else dataset.x[idx]
+
+        mx = (
+            dataset.x_mask
+            if idx is None
+            else dataset.x_mask[idx]
+        )
+
+        input_mean, input_std = (
+            normalize_input.resolve_sample_mean_or_std(
+                tensor=x,
+                mask=mx,
+            )
+        )
+
+        central_indices = dataset.target_to_input_channel_indices()
+
+        included = normalize_input.included_channels
+
+        if included is None:
+            raise ValueError(
+                "Input normalizer has no channel configuration"
+            )
+
+        positions = {
+            channel: position
+            for position, channel in enumerate(included)
+        }
+
+        try:
+            selected = [
+                positions[index]
+                for index in central_indices
+            ]
+
+        except KeyError as exc:
+            raise ValueError(
+                "Central forecast channel is excluded "
+                "from input normalization"
+            ) from exc
+
+        target_included = normalize_target.included_channels
+
+        if (
+            target_included is None
+            or len(selected) != len(target_included)
+        ):
+            raise ValueError(
+                "Target/input sample-statistics "
+                "channel mapping mismatch"
+            )
+
+        channel_dim = 1 if x.ndim == 4 else 0
+
+        indices = torch.as_tensor(
+            selected,
+            dtype=torch.long,
+            device=input_mean.device,
+        )
+
+        input_mean = input_mean.index_select(
+            channel_dim,
+            indices,
+        )
+
+        input_std = input_std.index_select(
+            channel_dim,
+            indices,
+        )
+
+    # ------------------------------------------------------
+    # Target-derived sample statistics
+    # ------------------------------------------------------
+
+    if (
+        (use_sample_mean and mean_source == "target")
+        or (use_sample_std and std_source == "target")
+    ):
+        y = dataset.y if idx is None else dataset.y[idx]
+
+        my = (
+            dataset.y_mask
+            if idx is None
+            else dataset.y_mask[idx]
+        )
+
+        target_mean, target_std = (
+            normalize_target.resolve_sample_mean_or_std(
+                tensor=y,
+                mask=my,
+            )
+        )
+
+    # ------------------------------------------------------
+    # Construct normalization kwargs
+    # ------------------------------------------------------
+
+    target_sample_kwargs = {}
+
+    if use_sample_mean:
+        target_sample_kwargs["mean"] = (
+            input_mean
+            if mean_source == "input"
+            else target_mean
+        )
+
+    if use_sample_std:
+        target_sample_kwargs["std"] = (
+            input_std
+            if std_source == "input"
+            else target_std
+        )
+
+    return target_sample_kwargs
+
+
+def load_or_fit_normalizers(
+    s: "Settings",
+    train_dataset: XarrayDataset,
+    val_dataset: XarrayDataset | None,
+    weights_dir: Path,
+    *,
+    suffix: str = "",
+    seed: int,
+    allow_refit: bool = True,
+) -> tuple[Normalize, Normalize]:
+    """Load fitted normalizers or reproduce their training-data fit."""
+
+    from .module import SplitDataModule
+
+    if s.normalization != "full":
+        raise NotImplementedError(
+            "Only full normalization is currently supported"
+        )
+
+    input_path = (
+        weights_dir / f"normalize_input{suffix}.joblib"
+    )
+
+    target_path = (
+        weights_dir / f"normalize_target{suffix}.joblib"
+    )
+
+    if input_path.exists() and target_path.exists():
+        return (
+            Normalize.load(input_path),
+            Normalize.load(target_path),
+        )
+
+    if not allow_refit:
+        raise FileNotFoundError(
+            f"Missing fitted normalizers in {weights_dir}"
+        )
+
+    logger.warning(
+        "Original fitted normalizers unavailable; "
+        "refitting from the reconstructed training subset"
+    )
+
+    datamodule = SplitDataModule(
+        train_dataset=train_dataset,
+        val_dataset=val_dataset,
+        train_fraction=s.train_fraction,
+        batch_size=s.batch_size,
+        seed=seed,
+        num_workers=0,
+        split_strategy=s.split_strategy,
+        shuffle_train=s.shuffle_train_batch,
+        pin_memory=False,
+        persistent_workers=False,
+        drop_last_train=False,
+        group_batches_by_month=False,
+        train_subsamples=s.train_subsamples,
+        val_subsamples=s.val_subsamples,
+    )
+
+    datamodule.setup("fit")
+
+    normalize_input = Normalize(
+        mean=s.normalization_input_mean,
+        std=s.normalization_input_std,
+    ).fit(
+        datamodule.train_dataset,
+        dim="x",
+    )
+
+    normalize_target = Normalize(
+        mean=s.normalization_target_mean,
+        std=s.normalization_target_std,
+    ).fit(
+        datamodule.train_dataset,
+        dim="y",
+    )
+
+    return normalize_input, normalize_target

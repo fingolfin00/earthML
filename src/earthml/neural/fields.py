@@ -1,10 +1,13 @@
 from pathlib import Path
 from typing import Literal
+from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
 import xarray as xr
+
 import torch
+from torch.utils.data import DataLoader
 
 from ..base.definitions import TimeRangeSplit
 from ..base.settings import Settings
@@ -15,20 +18,34 @@ from ..base.datasets import (
     select_time_range,
 )
 from ..base.fields import Fields
+from ..base.climatology import select_clim_for_time
 
 from .dataset import XarrayDataset
+from .normalize import (
+    Normalize,
+    MonthlyNormalize,
+    resolve_target_sample_kwargs,
+    load_or_fit_normalizers
+)
+from .preprocessing import (
+    physical_to_target,
+    make_leadtime_datasets,
+    neural_member_suffix,
+)
 
+# ==========================================================
+# Build and save normalized ds
+# ==========================================================
 
-def save_normalized_fields(
+def build_normalized_dataset(
     dataset: XarrayDataset,
     inputs: torch.Tensor,
     targets: torch.Tensor,
     predictions: torch.Tensor,
     baseline: torch.Tensor,
-    filepath: Path,
     baseline_zero_correction: torch.Tensor | None = None,
-) -> None:
-    """Save normalized NN tensors with coordinates and validity masks."""
+) -> xr.Dataset:
+    """Construct an xarray dataset from normalized NN tensors."""
 
     # ------------------------------------------------------
     # Validate tensor shapes
@@ -218,7 +235,22 @@ def save_normalized_fields(
                 "Normalized NN input, target, prediction "
                 "and original-forecast baseline"
             ),
+            "sample_target_mean": dataset.sample_target_mean,
+            "sample_target_std": dataset.sample_target_std,
+            "channel_representation": dataset.channel_representation,
+            "output_realizations": dataset.output_realizations,
         },
+    )
+
+    ds = ds.assign_coords(
+        input_channel_name=(
+            "input_channel",
+            [channel.name for channel in dataset.input_channels],
+        ),
+        target_channel_name=(
+            "target_channel",
+            [channel.name for channel in dataset.target_channels],
+        ),
     )
 
     if baseline_zero_correction is not None:
@@ -245,11 +277,200 @@ def save_normalized_fields(
         safe_chunk_spec(ds, ref_ds)
     ).unify_chunks()
 
+    return ds
+
+
+def save_normalized_fields(
+    dataset: XarrayDataset,
+    inputs: torch.Tensor,
+    targets: torch.Tensor,
+    predictions: torch.Tensor,
+    baseline: torch.Tensor,
+    filepath: Path,
+    baseline_zero_correction: torch.Tensor | None = None,
+) -> None:
+    """Save normalized NN tensors to Zarr."""
+
+    ds = build_normalized_dataset(
+        dataset=dataset,
+        inputs=inputs,
+        targets=targets,
+        predictions=predictions,
+        baseline=baseline,
+        baseline_zero_correction=baseline_zero_correction,
+    )
+
     save_zarr(
         ds,
         filepath,
-        safe_chunk_spec(ds, ref_ds),
+        safe_chunk_spec(ds, dataset.input_ds),
     )
+
+# ==========================================================
+# Baselines
+# ==========================================================
+
+def get_normalized_baseline(
+    s: Settings,
+    dataset: XarrayDataset,
+    normalize_target: Normalize | MonthlyNormalize,
+    target_sample_kwargs: dict,
+    months: torch.Tensor,
+    fc_clim: xr.Dataset | None,
+    an_clim: xr.Dataset | None,
+) -> torch.Tensor:
+    """
+    Original forecast expressed in the NN's normalized target space
+    Supports all target modes and both realization-as-sample and realization-as-channel output layouts
+    """
+    raw_target = dataset.y.detach().float().cpu()
+    n_samples, n_channels, height, width = raw_target.shape
+
+    # Forecast values in the same raw representation as the input data
+    def forecast_tensor() -> torch.Tensor:
+        indices = list(dataset.target_to_input_channel_indices())
+        result = dataset.x.detach().float().cpu()[:, indices]
+        if result.shape != raw_target.shape:
+            raise ValueError(
+                "Cannot align central forecast channels with target: "
+                f"{tuple(result.shape)} != {tuple(raw_target.shape)}"
+            )
+        return result
+
+    # C_F - C_A, aligned with precisely the same time/member/channel layout as dataset.y
+    # For deterministic anomaly-residual mode, the target uses the ensemble-mean forecast anomaly
+    def climatology_difference() -> torch.Tensor:
+        if fc_clim is None or an_clim is None:
+            raise ValueError(
+                f"Climatologies are required for target_mode={s.target_mode!r}"
+            )
+
+        ref = dataset.target_ds
+        time_dim = ref.earthml.guessed_dims.time
+        lat_dim = ref.earthml.guessed_dims.latitude
+        lon_dim = ref.earthml.guessed_dims.longitude
+        if any(dim is None for dim in (time_dim, lat_dim, lon_dim)):
+            raise ValueError("Cannot identify target time/latitude/longitude dims")
+
+        times = ref[time_dim].values
+        n_times = len(times)
+        n_per_init = dataset.samples_per_init
+        if n_samples != n_times * n_per_init:
+            raise ValueError(
+                f"Sample/time mismatch: {n_samples} != {n_times} * {n_per_init}"
+            )
+
+        fc = select_clim_for_time(fc_clim, times, s.clim_period)[s.var_fc]
+        an = select_clim_for_time(an_clim, times, s.clim_period)[s.var_an]
+
+        # The deterministic residual anomaly is defined using an ensemble mean of forecast anomalies
+        if s.target_mode == "anomaly_residual" and "realization" in fc.dims:
+            fc = fc.mean("realization", skipna=True)
+
+        delta = (fc - an).sel({
+            lat_dim: ref[lat_dim],
+            lon_dim: ref[lon_dim],
+        })
+
+        expected_grid = (height, width)
+        if (delta.sizes[lat_dim], delta.sizes[lon_dim]) != expected_grid:
+            raise ValueError("Climatology/target spatial dimensions differ")
+
+        extra = set(delta.dims) - {time_dim, lat_dim, lon_dim, "realization"}
+        if extra:
+            raise ValueError(f"Unexpected climatology dimensions: {sorted(extra)}")
+
+        if "realization" not in delta.dims:
+            values = np.asarray(
+                delta.transpose(time_dim, lat_dim, lon_dim).values
+            ).copy()
+
+            result = torch.as_tensor(values, dtype=raw_target.dtype)
+            result = result[:, None, :, :].repeat_interleave(n_per_init, dim=0)
+            result = result.expand(-1, n_channels, -1, -1)
+
+        else:
+            values = np.asarray(
+                delta.transpose(time_dim, "realization", lat_dim, lon_dim).values
+            ).copy()
+
+            n_realizations = values.shape[1]
+            result = torch.as_tensor(values, dtype=raw_target.dtype)
+
+            if n_realizations == n_per_init and n_channels == 1:
+                # Time-major samples: (T,R,H,W) -> (T*R,1,H,W)
+                result = result.reshape(n_samples, 1, height, width)
+            elif n_per_init == 1 and n_realizations == n_channels:
+                # Realizations packed as target channels: (T,R,H,W)
+                pass
+            elif n_realizations == 1:
+                result = result.repeat_interleave(n_per_init, dim=0)
+                result = result.expand(-1, n_channels, -1, -1)
+            elif n_per_init == 1 and n_channels == 1:
+                # Deterministic target with ensemble climatology
+                result = result.mean(dim=1, keepdim=True)
+            else:
+                raise ValueError(
+                    "Cannot align climatology realizations with target: "
+                    f"climatology={tuple(result.shape)}, "
+                    f"target={tuple(raw_target.shape)}, "
+                    f"samples_per_init={n_per_init}"
+                )
+
+        if result.shape != raw_target.shape:
+            raise ValueError(
+                "Climatology/target shape mismatch: "
+                f"{tuple(result.shape)} != {tuple(raw_target.shape)}"
+            )
+        return result
+
+    if s.target_mode == "analysis":
+        baseline_raw = forecast_tensor()
+    elif s.target_mode in {"residual", "residual_realization"}:
+        baseline_raw = torch.zeros_like(raw_target)
+    elif s.target_mode == "anomaly":
+        baseline_raw = forecast_tensor() + climatology_difference()
+    elif s.target_mode in {
+        "anomaly_residual", "anomaly_residual_realization",
+    }:
+        baseline_raw = climatology_difference()
+    else:
+        raise ValueError(f"Unsupported target_mode={s.target_mode!r}")
+
+    baseline_norm = normalize_target(
+        baseline_raw,
+        months=months,
+        **target_sample_kwargs,
+    )
+
+    if baseline_norm.shape != raw_target.shape:
+        raise ValueError(
+            "Normalized baseline/target shape mismatch: "
+            f"{tuple(baseline_norm.shape)} != {tuple(raw_target.shape)}"
+        )
+
+    return baseline_norm.detach().float().cpu()
+
+
+def get_normalized_zero_correction_baseline(
+    dataset: XarrayDataset,
+    normalize_target: Normalize | MonthlyNormalize,
+    target_sample_kwargs: dict,
+    months: torch.Tensor,
+) -> torch.Tensor:
+    """Zero physical correction expressed in normalized target space."""
+
+    baseline_raw = torch.zeros_like(
+        dataset.y.detach().float().cpu()
+    )
+
+    baseline_norm = normalize_target(
+        baseline_raw,
+        months=months,
+        **target_sample_kwargs,
+    )
+
+    return baseline_norm.detach().float().cpu()
 
 
 def get_normalized_dataset(
@@ -258,6 +479,14 @@ def get_normalized_dataset(
     leadtime: int | None = None,
     inference_period: TimeRangeSplit | tuple[str, str] | None = None,
     neural_member: int | None = None,
+    *,
+    source: Literal[
+        "saved",
+        "reconstructed",
+        "auto",
+    ] = "saved",
+    interpolate_analysis: bool | None = None,
+    allow_refit: bool = True,
 ) -> xr.Dataset:
     """Load saved normalized neural-network fields."""
 
@@ -283,10 +512,36 @@ def get_normalized_dataset(
             / "test_normalized.zarr"
         )
 
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Normalized fields not found: {path}"
+    if source not in {"saved", "reconstructed", "auto"}:
+        raise ValueError(f"Unsupported source={source!r}")
+
+    if (
+        source == "reconstructed"
+        or (source == "auto" and not path.exists())
+    ):
+        if inference_period is not None:
+            raise NotImplementedError(
+                "Reconstruction for custom inference periods "
+                "is not yet supported"
+            )
+
+        if interpolate_analysis is None:
+            raise ValueError(
+                "Specify interpolate_analysis to reproduce "
+                "the original training preprocessing"
+            )
+
+        return reconstruct_normalized_dataset(
+            s=s,
+            split=split,
+            leadtime=leadtime,
+            neural_member=neural_member,
+            interpolate_analysis=interpolate_analysis,
+            allow_refit=allow_refit,
         )
+
+    if not path.exists():
+        raise FileNotFoundError(f"Normalized fields not found: {path}")
 
     ds = open_zarr(path)
 
@@ -348,6 +603,9 @@ def get_normalized_dataset(
 
     return ds
 
+# ==========================================================
+# Get normalized ds
+# ==========================================================
 
 def get_normalized_fields(
     ds: xr.Dataset,
@@ -481,3 +739,751 @@ def get_normalized_fields(
         corrected=get_field("prediction"),
         baseline=get_field(baseline),
     )
+
+# ==========================================================
+# Reconstruction
+# ==========================================================
+
+def _infer_RT_from_source(
+    dataset: XarrayDataset,
+) -> tuple[int, int]:
+    """Infer output realization and initialization counts."""
+
+    target_ds = dataset.target_ds
+    input_ds = dataset.input_ds
+
+    time_dim = target_ds.earthml.guessed_dims.time
+
+    if time_dim is None:
+        raise ValueError(
+            "Could not determine target time dimension"
+        )
+
+    T_out = target_ds.sizes[time_dim]
+
+    if dataset.channel_representation == "realization":
+        if dataset.output_realizations == "ensemble":
+            realization_dim = (
+                input_ds.earthml.guessed_dims.realization
+            )
+
+            R_out = (
+                input_ds.sizes[realization_dim]
+                if realization_dim is not None
+                else 1
+            )
+        else:
+            R_out = 1
+
+    else:
+        R_out = dataset.samples_per_init
+
+    return R_out, T_out
+
+def _reconstruct_pred_tensor(
+    data: torch.Tensor,     # (N,C,H,W)
+    meta_ds: xr.Dataset,    # for slicing/copying coords/attrs
+    R_out: int,
+    T_out: int,
+    realization_as_channel: bool = False,
+    rdim: str = "realization",
+    tdim: str = "time",
+    ydim: str = "latitude",
+    xdim: str = "longitude",
+) -> tuple[torch.Tensor, xr.Dataset]:
+    """
+    Canonical output ALWAYS (C, R_out, T_out, H, W).
+    If output is deterministic, ensures R_out==1 and adds singleton realization dim.
+    """
+    if data.ndim != 4:
+        raise ValueError(f"Expected preds as (N,C,H,W), got {tuple(data.shape)}")
+
+    # (C,N,H,W)
+    x = data.permute(1, 0, 2, 3).contiguous()
+    C_model, N, H, W = x.shape
+
+    if realization_as_channel:
+        # Here N should be time
+        if N != T_out:
+            raise ValueError(f"realization_as_channel=True expects N==T ({N} != {T_out})")
+
+        if R_out == 1:
+            x = x.unsqueeze(1)  # (C,1,T,H,W)
+        else:
+            # channels contain realizations: C_model == C * R_out
+            if C_model % R_out != 0:
+                raise ValueError(f"C_model={C_model} not divisible by R_out={R_out}")
+            C = C_model // R_out
+            # Inverse of dataset packing:
+            # (C, T, R, H, W) -> transpose(0, 2, 1, 3, 4) -> (C*R, T, H, W)
+            x = x.unflatten(0, (C, R_out)).contiguous()
+
+    else:
+        # Here realizations are flattened into N if R_out>1, else N is time
+        if R_out == 1:
+            if N != T_out:
+                raise ValueError(f"deterministic expects N==T ({N} != {T_out})")
+            x = x.unsqueeze(1)  # (C,1,T,H,W)
+        else:
+            if N != T_out * R_out:
+                raise ValueError(f"ensemble expects N==T*R ({N} != {T_out*R_out})")
+            # time-major flatten (t slow, r fast): (C,N,H,W)->(C,T,R,H,W)->(C,R,T,H,W)
+            x = x.unflatten(1, (T_out, R_out)).permute(0, 2, 1, 3, 4).contiguous()
+
+    indexers: dict[str, slice] = {}
+    if rdim in meta_ds.dims:
+        indexers[rdim] = slice(0, R_out)
+    if tdim in meta_ds.dims:
+        indexers[tdim] = slice(0, T_out)
+    if ydim in meta_ds.dims:
+        indexers[ydim] = slice(0, H)
+    if xdim in meta_ds.dims:
+        indexers[xdim] = slice(0, W)
+    if indexers:
+        meta_ds = meta_ds.isel(indexers)
+
+    return x, meta_ds
+
+
+def convert_to_xarray(
+    data: torch.Tensor,
+    dataset: XarrayDataset,
+    var_list: Sequence,
+):
+    # Predictions live on the target grid, so keep target metadata/coords.
+    meta_ds = dataset.target_ds
+
+    R_source, T_out = _infer_RT_from_source(dataset)
+
+    # print(f"R_source={R_source}, T_out={T_out}")
+
+    channel_representation = getattr(
+        dataset,
+        "channel_representation",
+        None,
+    )
+
+    R_out = R_source
+    realization_as_channel = (channel_representation == "realization")
+
+    input_ds = dataset.input_ds
+    target_rdim = meta_ds.earthml.guessed_dims.realization
+    input_rdim = input_ds.earthml.guessed_dims.realization
+    rdim = target_rdim or input_rdim or "realization"
+    tdim = meta_ds.earthml.guessed_dims.time or "time"
+    ydim = meta_ds.earthml.guessed_dims.latitude or "latitude"
+    xdim = meta_ds.earthml.guessed_dims.longitude or "longitude"
+
+    allowed_dims = {tdim, ydim, xdim, rdim, "missed_time"}
+    meta_ds = meta_ds.earthml.remove_dims_and_coords(allowed_dims)
+    base_order = [rdim, tdim, ydim, xdim]
+    order = [d for d in base_order if d in meta_ds.dims]
+    order += [d for d in meta_ds.dims if d not in order]
+    meta_ds = meta_ds.transpose(*order, missing_dims="ignore")
+
+    input_has_matching_r = (
+        input_rdim is not None
+        and input_rdim in input_ds.dims
+        and int(input_ds.sizes[input_rdim]) == R_out
+    )
+
+    # Ensemble predictions should follow the input realization convention
+    # when the target metadata is deterministic/singleton.
+    if (
+        R_out > 1
+        and rdim is not None
+        and (
+            rdim not in meta_ds.dims
+            or int(meta_ds.sizes.get(rdim, 1)) != R_out
+        )
+    ):
+        if not input_has_matching_r:
+            raise ValueError(
+                "Cannot reconstruct ensemble prediction coordinates: "
+                f"target realization dim '{rdim}' has size "
+                f"{meta_ds.sizes.get(rdim, 'missing')} but expected {R_out}, "
+                f"and input realization dim '{input_rdim}' is unavailable."
+            )
+
+        if rdim in meta_ds.dims:
+            meta_ds = meta_ds.drop_dims(rdim)
+
+        input_rcoord = input_ds.coords.get(input_rdim)
+        if input_rcoord is not None:
+            if input_rdim != rdim:
+                input_rcoord = input_rcoord.rename({input_rdim: rdim})
+            meta_ds = meta_ds.assign_coords({rdim: input_rcoord})
+        else:
+            meta_ds = meta_ds.assign_coords({rdim: np.arange(R_out, dtype=np.int64)})
+
+        base_order = [rdim, tdim, ydim, xdim]
+        order = [d for d in base_order if d in meta_ds.dims]
+        order += [d for d in meta_ds.dims if d not in order]
+        meta_ds = meta_ds.transpose(*order, missing_dims="ignore")
+
+    data_vars, meta_ds = _reconstruct_pred_tensor(
+        data,
+        meta_ds,
+        R_out=R_out,
+        T_out=T_out,
+        realization_as_channel=realization_as_channel,
+        rdim=rdim,
+        tdim=tdim,
+        ydim=ydim,
+        xdim=xdim,
+    )
+
+    # Use meta dim names if present; otherwise drop them safely.
+    dims = []
+    if rdim in meta_ds.dims:
+        dims.append(rdim)
+    dims += [d for d in (tdim, ydim, xdim) if d in meta_ds.dims]
+
+    # If metadata lacks realization dim, write deterministic view
+    if rdim not in meta_ds.dims:
+        data_vars = data_vars.squeeze(1)  # (C,T,H,W)
+
+    pred_ds_raw = xr.Dataset(
+        {
+            var: (dims, data_vars[i].cpu().numpy())
+            for i, var in enumerate(var_list)
+        },
+        coords={c: meta_ds.coords[c] for c in meta_ds.coords},
+        attrs=meta_ds.attrs,
+    )
+
+    return pred_ds_raw
+
+
+def convert_to_tensor(
+    ds: xr.Dataset,
+    dataset: XarrayDataset,
+    var_list: Sequence[str],
+) -> torch.Tensor:
+    """Convert raw NN target fields back to their original tensor layout."""
+
+    ref_ds = dataset.target_ds
+
+    time_dim = ref_ds.earthml.guessed_dims.time
+    lat_dim = ref_ds.earthml.guessed_dims.latitude
+    lon_dim = ref_ds.earthml.guessed_dims.longitude
+
+    if any(dim is None for dim in (time_dim, lat_dim, lon_dim)):
+        raise ValueError("Cannot determine target dimensions")
+
+    R_out, T_out = _infer_RT_from_source(dataset)
+
+    # Align to the original target time and spatial coordinates.
+    ds = ds.sel({
+        time_dim: ref_ds[time_dim],
+        lat_dim: ref_ds[lat_dim],
+        lon_dim: ref_ds[lon_dim],
+    })
+
+    realization_dim = ds.earthml.guessed_dims.realization
+
+    da = ds[list(var_list)].to_array(dim="variable")
+
+    if realization_dim is None or realization_dim not in da.dims:
+        if R_out != 1:
+            raise ValueError(
+                f"Expected {R_out} output realizations, "
+                "but prediction has no realization dimension"
+            )
+
+        realization_dim = "realization"
+        da = da.expand_dims({realization_dim: [0]})
+
+    if da.sizes[realization_dim] != R_out:
+        raise ValueError(
+            f"Prediction realization count mismatch: "
+            f"{da.sizes[realization_dim]} != {R_out}"
+        )
+
+    # Follow the realization coordinate ordering used by
+    # convert_to_xarray().
+    if R_out > 1:
+        target_rdim = ref_ds.earthml.guessed_dims.realization
+        input_rdim = dataset.input_ds.earthml.guessed_dims.realization
+
+        if (
+            target_rdim is not None
+            and ref_ds.sizes.get(target_rdim) == R_out
+        ):
+            realization_values = ref_ds[target_rdim].values
+
+        elif (
+            input_rdim is not None
+            and dataset.input_ds.sizes.get(input_rdim) == R_out
+        ):
+            realization_values = dataset.input_ds[input_rdim].values
+
+        else:
+            raise ValueError(
+                "Cannot determine reference realization ordering"
+            )
+
+        da = da.sel({
+            realization_dim: realization_values,
+        })
+
+    da = da.transpose(
+        "variable",
+        time_dim,
+        realization_dim,
+        lat_dim,
+        lon_dim,
+    )
+
+    values = np.asarray(
+        da.values,
+        dtype=np.float32,
+    ).copy()
+
+    C, T, R, H, W = values.shape
+
+    if T != T_out:
+        raise ValueError(
+            f"Prediction time count mismatch: {T} != {T_out}"
+        )
+
+    if dataset.channel_representation == "realization":
+        # (C,T,R,H,W) -> (T,C,R,H,W) -> (T,C*R,H,W)
+        values = values.transpose(1, 0, 2, 3, 4)
+        values = values.reshape(T, C * R, H, W)
+
+    else:
+        # (C,T,R,H,W) -> (T,R,C,H,W) -> (T*R,C,H,W)
+        values = values.transpose(1, 2, 0, 3, 4)
+        values = values.reshape(T * R, C, H, W)
+
+    tensor = torch.from_numpy(values)
+
+    if tensor.shape != dataset.y.shape:
+        raise ValueError(
+            f"Reconstructed prediction shape mismatch: "
+            f"{tensor.shape} != {dataset.y.shape}"
+        )
+
+    return tensor
+
+
+def reconstruct_normalized_fields(
+    s: Settings,
+    dataset: XarrayDataset,
+    physical_predictions: xr.Dataset,
+    normalize_input: Normalize,
+    normalize_target: Normalize,
+    fc_clim: xr.Dataset | None = None,
+    an_clim: xr.Dataset | None = None,
+) -> xr.Dataset:
+    """
+    Reconstruct normalized NN fields from physical predictions.
+
+    The dataset must have been prepared using the original
+    experiment preprocessing configuration and domain.
+
+    The normalizers must have been fitted on the original
+    training subset.
+    """
+
+    # ------------------------------------------------------
+    # Enforce inference-time normalization
+    # ------------------------------------------------------
+
+    dataset.transform_x = normalize_input
+    dataset.transform_y = normalize_target
+
+    dataset.sample_target_mean = "input"
+    dataset.sample_target_std = "input"
+
+    target_sample_kwargs = resolve_target_sample_kwargs(
+        dataset=dataset,
+        normalize_input=normalize_input,
+        normalize_target=normalize_target,
+    )
+
+    months = dataset.months.detach().cpu()
+
+    # ------------------------------------------------------
+    # Reconstruct normalized input and target
+    # ------------------------------------------------------
+
+    dataloader = DataLoader(
+        dataset,
+        batch_size=s.batch_size,
+        shuffle=False,
+        num_workers=0,
+        drop_last=False,
+    )
+
+    input_batches = []
+    target_batches = []
+
+    for x, y, _, _ in dataloader:
+        input_batches.append(
+            x.detach().float().cpu()
+        )
+        target_batches.append(
+            y.detach().float().cpu()
+        )
+
+    inputs_norm = torch.cat(input_batches, dim=0)
+    targets_norm = torch.cat(target_batches, dim=0)
+
+    del input_batches, target_batches
+
+    # ------------------------------------------------------
+    # Physical prediction -> raw NN target representation
+    # ------------------------------------------------------
+
+    # Individual prediction stores use var_an.
+    # Other physical stores may use var_fc.
+    if s.var_an not in physical_predictions:
+        if s.var_fc not in physical_predictions:
+            raise ValueError(
+                "Cannot identify physical prediction variable"
+            )
+
+        physical_predictions = physical_predictions.rename({
+            s.var_fc: s.var_an,
+        })
+
+    physical_predictions = physical_predictions[[s.var_an]]
+
+    ref = dataset.target_ds
+
+    indexers = {}
+
+    for dim in (
+        ref.earthml.guessed_dims.time,
+        ref.earthml.guessed_dims.latitude,
+        ref.earthml.guessed_dims.longitude,
+    ):
+        if dim is None:
+            raise ValueError(
+                "Cannot identify reference dataset dimensions"
+            )
+
+        indexers[dim] = ref[dim]
+
+    physical_predictions = physical_predictions.sel(indexers)
+
+    prediction_target_ds = physical_to_target(
+        s=s,
+        physical_ds=physical_predictions,
+        input_ds=dataset.input_ds,
+        an_clim=an_clim,
+    )
+
+    predictions_raw = convert_to_tensor(
+        prediction_target_ds,
+        dataset,
+        [s.var_an],
+    )
+
+    # ------------------------------------------------------
+    # Apply the original target normalization
+    # ------------------------------------------------------
+
+    predictions_norm = normalize_target(
+        predictions_raw,
+        months=months,
+        **target_sample_kwargs,
+    )
+
+    # ------------------------------------------------------
+    # Normalized original forecast baseline
+    # ------------------------------------------------------
+
+    baseline_norm = get_normalized_baseline(
+        s=s,
+        dataset=dataset,
+        normalize_target=normalize_target,
+        target_sample_kwargs=target_sample_kwargs,
+        months=months,
+        fc_clim=fc_clim,
+        an_clim=an_clim,
+    )
+
+    # ------------------------------------------------------
+    # Normalized zero-correction baseline
+    # ------------------------------------------------------
+
+    zero_correction_norm = None
+
+    if s.target_mode in {
+        "residual",
+        "residual_realization",
+        "anomaly_residual",
+        "anomaly_residual_realization",
+    }:
+        zero_correction_norm = (
+            get_normalized_zero_correction_baseline(
+                dataset=dataset,
+                normalize_target=normalize_target,
+                target_sample_kwargs=target_sample_kwargs,
+                months=months,
+            )
+        )
+
+    # ------------------------------------------------------
+    # Construct normalized dataset
+    # ------------------------------------------------------
+
+    ds = build_normalized_dataset(
+        dataset=dataset,
+        inputs=inputs_norm,
+        targets=targets_norm,
+        predictions=predictions_norm,
+        baseline=baseline_norm,
+        baseline_zero_correction=zero_correction_norm,
+    )
+
+    ds.attrs["normalized_source"] = "reconstructed"
+
+    return ds
+
+def reconstruct_normalized_dataset(
+    s: Settings,
+    split: Literal["train", "val", "test"],
+    leadtime: int | None = None,
+    neural_member: int | None = None,
+    *,
+    interpolate_analysis: bool,
+    allow_refit: bool = True,
+) -> xr.Dataset:
+    """Reconstruct normalized fields for an existing experiment."""
+
+    # ------------------------------------------------------
+    # Validate supported configurations
+    # ------------------------------------------------------
+
+    if s.regional_training:
+        raise NotImplementedError(
+            "Regional normalized reconstruction is not yet supported"
+        )
+
+    if s.separate_training_by_init_period is not None:
+        raise NotImplementedError(
+            "Separate initialization-period reconstruction "
+            "is not yet supported"
+        )
+
+    if s.split_strategy != "explicit":
+        raise NotImplementedError(
+            "This reconstruction implementation requires "
+            "split_strategy='explicit'"
+        )
+
+    if split not in {"train", "val", "test"}:
+        raise ValueError(f"Unsupported split={split!r}")
+
+    leadtimes = (
+        list(s.leadtimes)
+        if leadtime is None
+        else [leadtime]
+    )
+
+    if any(lt not in s.leadtimes for lt in leadtimes):
+        raise ValueError(
+            f"Requested leadtimes must belong to {s.leadtimes}"
+        )
+
+    # Match the neural member ordering in _combine_predictions().
+    members = (
+        tuple(sorted(s.neural_members))
+        if s.neural_ensemble
+        else (None,)
+    )
+
+    if neural_member is not None:
+        if not s.neural_ensemble:
+            raise ValueError("Experiment has no neural ensemble")
+
+        if not 0 <= neural_member < len(members):
+            raise ValueError(
+                f"Invalid neural member {neural_member}"
+            )
+
+        selected_members = [(neural_member, members[neural_member])]
+
+    else:
+        selected_members = list(enumerate(members))
+
+    # ------------------------------------------------------
+    # Optional orography
+    # ------------------------------------------------------
+
+    orography_ds = None
+
+    if s.orography_encoding:
+        if s.orography_path is None:
+            raise ValueError("Missing orography path")
+
+        orography_ds = open_zarr(s.orography_path)
+
+    leadtime_datasets = []
+
+    try:
+        for lt in leadtimes:
+            prepared = make_leadtime_datasets(
+                s=s,
+                leadtime=lt,
+                interpolate_analysis=interpolate_analysis,
+                materialize=False,
+                orography_ds=orography_ds,
+                defer_dataset_creation=False,
+            )
+
+            train_dataset = prepared["train"]
+            val_dataset = prepared["val"]
+            dataset = prepared[split]
+
+            if not isinstance(train_dataset, XarrayDataset):
+                raise TypeError("Expected training XarrayDataset")
+
+            if (
+                val_dataset is not None
+                and not isinstance(val_dataset, XarrayDataset)
+            ):
+                raise TypeError("Expected validation XarrayDataset")
+
+            if not isinstance(dataset, XarrayDataset):
+                raise ValueError(
+                    f"Dataset for split={split!r} is unavailable"
+                )
+
+            exp_name = f"exp_{lt}_{s.leadtime_unit.value}"
+            exp_dir = s.exp_dir / exp_name
+            weights_dir = exp_dir / "weights"
+
+            member_datasets = []
+
+            for member_index, member in selected_members:
+                suffix = neural_member_suffix(member)
+
+                seed = (
+                    member[0]
+                    if member is not None
+                    else s.seed
+                )
+
+                normalize_input, normalize_target = (
+                    load_or_fit_normalizers(
+                        s=s,
+                        train_dataset=train_dataset,
+                        val_dataset=val_dataset,
+                        weights_dir=weights_dir,
+                        suffix=suffix,
+                        seed=seed,
+                        allow_refit=allow_refit,
+                    )
+                )
+
+                path = (
+                    exp_dir / f"{split}_preds{suffix}.zarr"
+                )
+
+                if not path.exists():
+                    raise FileNotFoundError(
+                        f"Physical predictions not found: {path}"
+                    )
+
+                physical_predictions = open_zarr(path)
+
+                try:
+                    ds = reconstruct_normalized_fields(
+                        s=s,
+                        dataset=dataset,
+                        physical_predictions=physical_predictions,
+                        normalize_input=normalize_input,
+                        normalize_target=normalize_target,
+                        fc_clim=prepared["x_clim"],
+                        an_clim=prepared["y_clim"],
+                    )
+
+                finally:
+                    physical_predictions.close()
+
+                if s.neural_ensemble:
+                    ds = ds.expand_dims({
+                        "neural_member": [member_index],
+                    })
+
+                    ds = ds.assign_coords(
+                        neural_seed=(
+                            "neural_member",
+                            [member[0]],
+                        ),
+                        neural_repeat=(
+                            "neural_member",
+                            [member[1]],
+                        ),
+                    )
+
+                member_datasets.append(ds)
+
+            if s.neural_ensemble:
+                combined = xr.concat(
+                    member_datasets,
+                    dim="neural_member",
+                    join="exact",
+                    coords="minimal",
+                    compat="equals",
+                )
+            else:
+                combined = member_datasets[0]
+
+            combined = combined.expand_dims({
+                "leadtime": [lt],
+            })
+
+            leadtime_datasets.append(combined)
+
+            for key in ("train", "val", "test"):
+                obj = prepared[key]
+
+                if isinstance(obj, XarrayDataset):
+                    obj.transform_x = None
+                    obj.transform_y = None
+
+                    obj.input_ds.close()
+                    obj.target_ds.close()
+
+            for key in ("x_clim", "y_clim"):
+                if prepared[key] is not None:
+                    prepared[key].close()
+
+    finally:
+        if orography_ds is not None:
+            orography_ds.close()
+
+    ds = xr.concat(
+        leadtime_datasets,
+        dim="leadtime",
+        join="outer",
+        coords="minimal",
+        compat="override",
+    ).sortby("leadtime")
+
+    ds["leadtime"].attrs.update({
+        "long_name": "forecast lead time",
+        "units": s.leadtime_unit.value,
+    })
+
+    if leadtime is not None:
+        ds = ds.sel(
+            leadtime=leadtime,
+            drop=True,
+        )
+
+    if neural_member is not None:
+        ds = ds.sel(
+            neural_member=neural_member,
+            drop=True,
+        )
+
+    ds.attrs["normalized_source"] = "reconstructed"
+
+    return ds

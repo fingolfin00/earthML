@@ -635,6 +635,31 @@ class Settings:
 
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "leadtime_unit",
+            LeadtimeUnit(self.leadtime_unit),
+        )
+
+        object.__setattr__(
+            self,
+            "clim_period",
+            ClimPeriod(self.clim_period),
+        )
+
+        object.__setattr__(
+            self,
+            "init_period_dim",
+            ClimPeriod(self.init_period_dim),
+        )
+
+        if self.separate_training_by_init_period is not None:
+            object.__setattr__(
+                self,
+                "separate_training_by_init_period",
+                ClimPeriod(self.separate_training_by_init_period),
+            )
+
         if self.normalization == "monthly":
             raise NotImplementedError(
                 "Monthly normalization has not yet been migrated."

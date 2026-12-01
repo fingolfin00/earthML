@@ -11,6 +11,7 @@ from ..base import ClimPeriod
 from ..logging import get_logger
 
 from .channels import ChannelInfo, validate_channels
+from .normalize import resolve_target_sample_kwargs
 
 
 logger = get_logger(__name__)
@@ -583,65 +584,12 @@ class XarrayDataset(Dataset):
             )
 
         if self.transform_y is not None:
-            target_kwargs = {}
-
-            if self.transform_y.uses_sample_stats:
-                input_mean = input_std = None
-                target_mean = target_std = None
-
-                if (
-                    self.transform_y.mean_spec == "sample"
-                    and self.sample_target_mean == "input"
-                ) or (
-                    self.transform_y.std_spec == "sample"
-                    and self.sample_target_std == "input"
-                ):
-                    input_mean, input_std = self.transform_x.resolve_sample_mean_or_std(
-                        tensor=self.x[idx],
-                        mask=mx,
-                    )
-
-                    central_indices = self.target_to_input_channel_indices()
-                    included = self.transform_x.included_channels
-                    if included is None:
-                        raise ValueError("Input normalizer has no channel configuration")
-                    positions = {channel: position for position, channel in enumerate(included)}
-                    try:
-                        selected = [positions[index] for index in central_indices]
-                    except KeyError as exc:
-                        raise ValueError("Central forecast channel is excluded from input normalization") from exc
-                    input_mean = input_mean[selected]
-                    input_std = input_std[selected]
-                    # Target sample statistics follow the target normalizer's included ordering.
-                    target_included = self.transform_y.included_channels
-                    if target_included is None or len(selected) != len(target_included):
-                        raise ValueError("Target/input sample-statistics channel mapping mismatch")
-
-                if (
-                    self.transform_y.mean_spec == "sample"
-                    and self.sample_target_mean == "target"
-                ) or (
-                    self.transform_y.std_spec == "sample"
-                    and self.sample_target_std == "target"
-                ):
-                    target_mean, target_std = self.transform_y.resolve_sample_mean_or_std(
-                        tensor=y,
-                        mask=my,
-                    )
-
-                if self.transform_y.mean_spec == "sample":
-                    target_kwargs["mean"] = (
-                        input_mean
-                        if self.sample_target_mean == "input"
-                        else target_mean
-                    )
-
-                if self.transform_y.std_spec == "sample":
-                    target_kwargs["std"] = (
-                        input_std
-                        if self.sample_target_std == "input"
-                        else target_std
-                    )
+            target_kwargs = resolve_target_sample_kwargs(
+                dataset=self,
+                normalize_input=self.transform_x,
+                normalize_target=self.transform_y,
+                idx=idx,
+            )
 
             y = self.transform_y(
                 y,

@@ -1,14 +1,15 @@
 from importlib.metadata import version as _version
 import importlib
 
-# Static import for autocomplete
-from .accessors import earthml as _earthml_accessor
-
 from typing import TYPE_CHECKING
+
+# Register xarray accessor
+from .accessors import earthml as _earthml_accessor
 
 
 if TYPE_CHECKING:
     from .base import (
+        # Definitions and settings
         DataSelection,
         TimeRange,
         Leadtime,
@@ -16,8 +17,14 @@ if TYPE_CHECKING:
         Region,
         ClimPeriod,
         TargetMode,
+        SplitStrategy,
+        NormalizationMode,
+        FieldName,
+        AggFieldName,
+        TimeRangeSplit,
         Settings,
 
+        # Dataset I/O
         open_zarr,
         open_zarr_var,
         open_nc,
@@ -25,27 +32,31 @@ if TYPE_CHECKING:
         save_zarr,
         safe_chunk_spec,
 
+        # Dataset selection
         get_experiment_configs,
         get_and_subset_datasets,
+        select_time_range,
+        get_valid_spatial_range,
+        select_leadtimes,
+        ensure_time_coord,
 
+        # Aggregation
         aggregate_leadtime_ds,
         aggregate_leadtime_da,
         aggregate_leadtime_da_dayweighted,
 
-        ensure_time_coord,
+        # Climatology
+        calculate_climatology,
+        calculate_save_and_subset_climatologies,
+        select_clim_for_time,
+        clim_group_dims,
+        stack_hour_clim,
+        groupby_period,
 
-        FieldName,
-        AggFieldName,
-        TimeRangeSplit,
-
+        # Fields
         Fields,
         get_physical_fields,
         get_physical_anomaly_fields,
-
-        clim_group_dims,
-        select_time_range,
-        get_valid_spatial_range,
-        select_leadtimes,
     )
 
     from .misc import (
@@ -64,26 +75,80 @@ if TYPE_CHECKING:
 
     from .metrics import (
         get_metrics,
-        calculate_climatology,
-        calculate_save_and_subset_climatologies,
-        select_clim_for_time,
     )
 
     from .neural import (
+        # Model construction
         build_loss,
         build_net,
+
+        # Diagnostics
         diagnostics,
+
+        # Callbacks and modules
         RichEarlyStopping,
         LearningRateChangePrinter,
-        XarrayDataset,
-        XarraySubset,
-        Normalize,
-        MonthlyNormalize,
         SplitDataModule,
         SingleMonthBatchSampler,
+
+        # Datasets
+        XarrayDataset,
+        XarraySubset,
+
+        # Normalization
+        Normalize,
+        MonthlyNormalize,
+        resolve_target_sample_kwargs,
+
+        # Preprocessing types
+        XarrayPair,
+        LeadtimeDatasets,
+        NeuralMember,
+
+        # Preprocessing utilities
+        dataset_kwargs_from_settings,
+        compute_leadtimes,
+        compute_valid_times,
+        infer_initialization_frequency_from_times,
+        infer_initialization_frequency,
+        neural_member_suffix,
+
+        # Encoders
+        set_channel_metadata,
+        temporal_evolution_encoder,
+        spatial_position_encoder,
+        orography_encoder,
+        seasonal_cycle_encoder,
+        average_input_realizations,
+        ensemble_encoder,
+
+        # Dataset construction
+        extract_period_from_ds,
+        make_leadtime_pair,
+        make_init_month_dataset,
+        select_region,
+        select_region_pair,
+        make_region_dataset,
+        make_regional_boxes,
+        drop_zero_valid_target_samples,
+        make_train_test_datasets_for_leadtime,
+        make_leadtime_datasets,
+        target_to_physical,
+        physical_to_target,
+
+        # Reconstruction
+        reconstruct_normalized_fields,
+        reconstruct_normalized_dataset,
+
+        # Normalized fields
+        build_normalized_dataset,
         save_normalized_fields,
+        get_normalized_baseline,
+        get_normalized_zero_correction_baseline,
         get_normalized_dataset,
         get_normalized_fields,
+        convert_to_xarray,
+        convert_to_tensor,
     )
 
     from .logging import (
@@ -95,88 +160,163 @@ if TYPE_CHECKING:
         remove_file_handler,
     )
 
+
 __version__ = _version("earthml")
+
 
 __all__ = [
     "__version__",
-    # types
+
+    # Definitions and settings
     "DataSelection",
     "TimeRange",
     "Leadtime",
     "LeadtimeUnit",
     "Region",
-    "Settings",
     "ClimPeriod",
     "TargetMode",
+    "SplitStrategy",
+    "NormalizationMode",
     "FieldName",
     "AggFieldName",
     "TimeRangeSplit",
-    # misc
-    "Dask",
-    "Table",
-    # colormaps
-    "PiBRdY",
-    "WRdY",
-    "SeqBYRd",
-    "SeqPiBRdY",
-    "SeqBPi",
-    "SeqWRdY",
-    # neural
-    "build_loss",
-    "build_net",
-    "diagnostics",
-    "RichEarlyStopping",
-    "LearningRateChangePrinter",
-    "XarrayDataset",
-    "XarraySubset",
-    "Normalize",
-    "MonthlyNormalize",
-    "SplitDataModule",
-    "SingleMonthBatchSampler",
-    # metrics
-    "get_metrics",
-    # utils
-    "get_and_subset_datasets",
-    "get_experiment_configs",
+    "Settings",
+
+    # Dataset I/O
     "open_zarr",
     "open_zarr_var",
     "open_nc",
     "open_nc_var",
     "save_zarr",
     "safe_chunk_spec",
-    "ensure_time_coord",
+
+    # Dataset selection
+    "get_experiment_configs",
+    "get_and_subset_datasets",
     "select_time_range",
     "get_valid_spatial_range",
     "select_leadtimes",
-    "clim_group_dims",
-    # aggregation
+    "ensure_time_coord",
+
+    # Aggregation
     "aggregate_leadtime_ds",
     "aggregate_leadtime_da",
     "aggregate_leadtime_da_dayweighted",
-    # climatology
+
+    # Climatology
     "calculate_climatology",
     "calculate_save_and_subset_climatologies",
     "select_clim_for_time",
+    "clim_group_dims",
     "stack_hour_clim",
     "groupby_period",
-    # logging
+
+    # Physical fields
+    "Fields",
+    "get_physical_fields",
+    "get_physical_anomaly_fields",
+
+    # Misc
+    "Dask",
+    "Table",
+
+    # Colormaps
+    "PiBRdY",
+    "WRdY",
+    "SeqBYRd",
+    "SeqBPi",
+    "SeqPiBRdY",
+    "SeqWRdY",
+
+    # Metrics
+    "get_metrics",
+
+    # Model construction
+    "build_loss",
+    "build_net",
+
+    # Diagnostics
+    "diagnostics",
+
+    # Callbacks and modules
+    "RichEarlyStopping",
+    "LearningRateChangePrinter",
+    "SplitDataModule",
+    "SingleMonthBatchSampler",
+
+    # Datasets
+    "XarrayDataset",
+    "XarraySubset",
+
+    # Normalization
+    "Normalize",
+    "MonthlyNormalize",
+    "resolve_target_sample_kwargs",
+
+    # Preprocessing types
+    "XarrayPair",
+    "LeadtimeDatasets",
+    "NeuralMember",
+
+    # Preprocessing utilities
+    "dataset_kwargs_from_settings",
+    "compute_leadtimes",
+    "compute_valid_times",
+    "infer_initialization_frequency_from_times",
+    "infer_initialization_frequency",
+    "neural_member_suffix",
+
+    # Encoders
+    "set_channel_metadata",
+    "temporal_evolution_encoder",
+    "spatial_position_encoder",
+    "orography_encoder",
+    "seasonal_cycle_encoder",
+    "average_input_realizations",
+    "ensemble_encoder",
+
+    # Dataset construction
+    "extract_period_from_ds",
+    "make_leadtime_pair",
+    "make_init_month_dataset",
+    "select_region",
+    "select_region_pair",
+    "make_region_dataset",
+    "make_regional_boxes",
+    "drop_zero_valid_target_samples",
+    "make_train_test_datasets_for_leadtime",
+    "make_leadtime_datasets",
+    "target_to_physical"
+    "physical_to_target"
+
+    # Reconstruction
+    "reconstruct_normalized_fields",
+    "reconstruct_normalized_dataset",
+
+    # Normalized fields
+    "build_normalized_dataset",
+    "load_or_fit_normalizers",
+    "save_normalized_fields",
+    "get_normalized_baseline",
+    "get_normalized_zero_correction_baseline",
+    "get_normalized_dataset",
+    "get_normalized_fields",
+    "convert_to_xarray",
+    "convert_to_tensor",
+
+    # Logging
     "EarthMLLogger",
     "add_file_handler",
     "configure_logging",
     "get_logger",
     "log_renderable",
     "remove_file_handler",
-    # fields
-    "Fields",
-    "get_physical_fields",
-    "get_physical_anomaly_fields",
-    "save_normalized_fields",
-    "get_normalized_dataset",
-    "get_normalized_fields",
 ]
 
-# Lazy dynamical imports
+
+# Lazy dynamic imports
 _EXPORTS = {
+    # Definitions and settings
     "DataSelection": (".base", "DataSelection"),
     "TimeRange": (".base", "TimeRange"),
     "Leadtime": (".base", "Leadtime"),
@@ -184,11 +324,14 @@ _EXPORTS = {
     "Region": (".base", "Region"),
     "ClimPeriod": (".base", "ClimPeriod"),
     "TargetMode": (".base", "TargetMode"),
-    "Settings": (".base", "Settings"),
+    "SplitStrategy": (".base", "SplitStrategy"),
+    "NormalizationMode": (".base", "NormalizationMode"),
     "FieldName": (".base", "FieldName"),
     "AggFieldName": (".base", "AggFieldName"),
     "TimeRangeSplit": (".base", "TimeRangeSplit"),
+    "Settings": (".base", "Settings"),
 
+    # Dataset I/O
     "open_zarr": (".base", "open_zarr"),
     "open_zarr_var": (".base", "open_zarr_var"),
     "open_nc": (".base", "open_nc"),
@@ -196,63 +339,127 @@ _EXPORTS = {
     "save_zarr": (".base", "save_zarr"),
     "safe_chunk_spec": (".base", "safe_chunk_spec"),
 
-    "get_and_subset_datasets": (".base", "get_and_subset_datasets"),
+    # Dataset selection
     "get_experiment_configs": (".base", "get_experiment_configs"),
+    "get_and_subset_datasets": (".base", "get_and_subset_datasets"),
+    "select_time_range": (".base", "select_time_range"),
+    "get_valid_spatial_range": (".base", "get_valid_spatial_range"),
+    "select_leadtimes": (".base", "select_leadtimes"),
+    "ensure_time_coord": (".base", "ensure_time_coord"),
 
+    # Aggregation
     "aggregate_leadtime_ds": (".base", "aggregate_leadtime_ds"),
     "aggregate_leadtime_da": (".base", "aggregate_leadtime_da"),
     "aggregate_leadtime_da_dayweighted": (".base", "aggregate_leadtime_da_dayweighted"),
 
-    "ensure_time_coord": (".base", "ensure_time_coord"),
-
-    "Dask": (".misc", "Dask"),
-    "Table": (".misc", "Table"),
-
-    "PiBRdY": (".plots", "PiBRdY"),
-    "WRdY": (".plots", "WRdY"),
-    "SeqPiBRdY": (".plots", "SeqPiBRdY"),
-    "SeqBYRd": (".plots", "SeqBYRd"),
-    "SeqBPi": (".plots", "SeqBPi"),
-    "SeqWRdY": (".plots", "SeqWRdY"),
-
-    "build_loss": (".neural", "build_loss"),
-    "build_net": (".neural", "build_net"),
-    "diagnostics": (".neural", "diagnostics"),
-    "RichEarlyStopping": (".neural", "RichEarlyStopping"),
-    "LearningRateChangePrinter": (".neural", "LearningRateChangePrinter"),
-    "XarrayDataset": (".neural", "XarrayDataset"),
-    "XarraySubset": (".neural", "XarraySubset"),
-    "Normalize": (".neural", "Normalize"),
-    "MonthlyNormalize": (".neural", "MonthlyNormalize"),
-    "SplitDataModule": (".neural", "SplitDataModule"),
-    "SingleMonthBatchSampler": (".neural", "SingleMonthBatchSampler"),
-
-    "get_metrics": (".metrics", "get_metrics"),
-
+    # Climatology
     "calculate_climatology": (".base", "calculate_climatology"),
     "calculate_save_and_subset_climatologies": (".base", "calculate_save_and_subset_climatologies"),
     "select_clim_for_time": (".base", "select_clim_for_time"),
+    "clim_group_dims": (".base", "clim_group_dims"),
     "stack_hour_clim": (".base", "stack_hour_clim"),
     "groupby_period": (".base", "groupby_period"),
-    "clim_group_dims": (".base", "clim_group_dims"),
 
+    # Physical fields
+    "Fields": (".base", "Fields"),
+    "get_physical_fields": (".base", "get_physical_fields"),
+    "get_physical_anomaly_fields": (".base", "get_physical_anomaly_fields"),
+
+    # Misc
+    "Dask": (".misc", "Dask"),
+    "Table": (".misc", "Table"),
+
+    # Colormaps
+    "PiBRdY": (".plots", "PiBRdY"),
+    "WRdY": (".plots", "WRdY"),
+    "SeqBYRd": (".plots", "SeqBYRd"),
+    "SeqBPi": (".plots", "SeqBPi"),
+    "SeqPiBRdY": (".plots", "SeqPiBRdY"),
+    "SeqWRdY": (".plots", "SeqWRdY"),
+
+    # Metrics
+    "get_metrics": (".metrics", "get_metrics"),
+
+    # Model construction
+    "build_loss": (".neural", "build_loss"),
+    "build_net": (".neural", "build_net"),
+
+    # Diagnostics
+    "diagnostics": (".neural", "diagnostics"),
+
+    # Callbacks and modules
+    "RichEarlyStopping": (".neural", "RichEarlyStopping"),
+    "LearningRateChangePrinter": (".neural", "LearningRateChangePrinter"),
+    "SplitDataModule": (".neural", "SplitDataModule"),
+    "SingleMonthBatchSampler": (".neural", "SingleMonthBatchSampler"),
+
+    # Datasets
+    "XarrayDataset": (".neural", "XarrayDataset"),
+    "XarraySubset": (".neural", "XarraySubset"),
+
+    # Normalization
+    "Normalize": (".neural", "Normalize"),
+    "MonthlyNormalize": (".neural", "MonthlyNormalize"),
+    "resolve_target_sample_kwargs": (".neural", "resolve_target_sample_kwargs"),
+
+    # Preprocessing types
+    "XarrayPair": (".neural", "XarrayPair"),
+    "LeadtimeDatasets": (".neural", "LeadtimeDatasets"),
+    "NeuralMember": (".neural", "NeuralMember"),
+
+    # Preprocessing utilities
+    "dataset_kwargs_from_settings": (".neural", "dataset_kwargs_from_settings"),
+    "compute_leadtimes": (".neural", "compute_leadtimes"),
+    "compute_valid_times": (".neural", "compute_valid_times"),
+    "infer_initialization_frequency_from_times": (".neural", "infer_initialization_frequency_from_times"),
+    "infer_initialization_frequency": (".neural", "infer_initialization_frequency"),
+    "neural_member_suffix": (".neural", "neural_member_suffix"),
+
+    # Encoders
+    "set_channel_metadata": (".neural", "set_channel_metadata"),
+    "temporal_evolution_encoder": (".neural", "temporal_evolution_encoder"),
+    "spatial_position_encoder": (".neural", "spatial_position_encoder"),
+    "orography_encoder": (".neural", "orography_encoder"),
+    "seasonal_cycle_encoder": (".neural", "seasonal_cycle_encoder"),
+    "average_input_realizations": (".neural", "average_input_realizations"),
+    "ensemble_encoder": (".neural", "ensemble_encoder"),
+
+    # Dataset construction
+    "extract_period_from_ds": (".neural", "extract_period_from_ds"),
+    "make_leadtime_pair": (".neural", "make_leadtime_pair"),
+    "make_init_month_dataset": (".neural", "make_init_month_dataset"),
+    "select_region": (".neural", "select_region"),
+    "select_region_pair": (".neural", "select_region_pair"),
+    "make_region_dataset": (".neural", "make_region_dataset"),
+    "make_regional_boxes": (".neural", "make_regional_boxes"),
+    "drop_zero_valid_target_samples": (".neural", "drop_zero_valid_target_samples"),
+    "make_train_test_datasets_for_leadtime": (".neural", "make_train_test_datasets_for_leadtime"),
+    "make_leadtime_datasets": (".neural", "make_leadtime_datasets"),
+    "target_to_physical": (".neural", "target_to_physical"),
+    "physical_to_target": (".neural", "physical_to_target"),
+
+    # Dataset reconstruction
+    "reconstruct_normalized_fields": (".neural", "reconstruct_normalized_fields"),
+    "reconstruct_normalized_dataset": (".neural", "reconstruct_normalized_dataset"),
+
+    # Normalized fields
+    "build_normalized_dataset": (".neural", "build_normalized_dataset"),
+    "load_or_fit_normalizers": (".neural", "load_or_fit_normalizers"),
+    "save_normalized_fields": (".neural", "save_normalized_fields"),
+    "get_normalized_baseline": (".neural", "get_normalized_baseline"),
+    "get_normalized_zero_correction_baseline": (".neural", "get_normalized_zero_correction_baseline"),
+    "get_normalized_dataset": (".neural", "get_normalized_dataset"),
+    "get_normalized_fields": (".neural", "get_normalized_fields"),
+    "convert_to_xarray": (".neural", "convert_to_xarray"),
+    "convert_to_tensor": (".neural", "convert_to_tensor"),
+
+    # Logging
     "EarthMLLogger": (".logging", "EarthMLLogger"),
     "add_file_handler": (".logging", "add_file_handler"),
     "configure_logging": (".logging", "configure_logging"),
     "get_logger": (".logging", "get_logger"),
     "log_renderable": (".logging", "log_renderable"),
     "remove_file_handler": (".logging", "remove_file_handler"),
-
-    "Fields": (".base", "Fields"),
-    "get_physical_fields": (".base", "get_physical_fields"),
-    "get_physical_anomaly_fields": (".base", "get_physical_anomaly_fields"),
-    "save_normalized_fields": (".neural", "save_normalized_fields"),
-    "get_normalized_dataset": (".neural", "get_normalized_dataset"),
-    "get_normalized_fields": (".neural", "get_normalized_fields"),
-
-    "select_time_range": (".base", "select_time_range"),
-    "get_valid_spatial_range": (".base", "get_valid_spatial_range"),
-    "select_leadtimes": (".base", "select_leadtimes"),
 }
 
 
@@ -264,4 +471,10 @@ def __getattr__(name: str):
         globals()[name] = value
         return value
 
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}"
+    )
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
