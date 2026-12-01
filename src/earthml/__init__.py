@@ -81,6 +81,9 @@ if TYPE_CHECKING:
         MonthlyNormalize,
         SplitDataModule,
         SingleMonthBatchSampler,
+        save_normalized_fields,
+        get_normalized_dataset,
+        get_normalized_fields,
     )
 
     from .logging import (
@@ -167,6 +170,9 @@ __all__ = [
     "Fields",
     "get_physical_fields",
     "get_physical_anomaly_fields",
+    "save_normalized_fields",
+    "get_normalized_dataset",
+    "get_normalized_fields",
 ]
 
 # Lazy dynamical imports
@@ -240,6 +246,9 @@ _EXPORTS = {
     "Fields": (".base", "Fields"),
     "get_physical_fields": (".base", "get_physical_fields"),
     "get_physical_anomaly_fields": (".base", "get_physical_anomaly_fields"),
+    "save_normalized_fields": (".neural", "save_normalized_fields"),
+    "get_normalized_dataset": (".neural", "get_normalized_dataset"),
+    "get_normalized_fields": (".neural", "get_normalized_fields"),
 
     "select_time_range": (".base", "select_time_range"),
     "get_valid_spatial_range": (".base", "get_valid_spatial_range"),

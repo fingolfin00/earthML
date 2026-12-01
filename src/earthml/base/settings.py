@@ -11,8 +11,10 @@ from lightning.fabric.plugins.precision.precision import (
     _PRECISION_INPUT as TrainerPrecision, # private define, may change in the future
 )
 
-from .definitions import LeadtimeUnit, ClimPeriod, TargetMode
-from ..neural import (
+from .definitions import (
+    LeadtimeUnit,
+    ClimPeriod,
+    TargetMode,
     SplitStrategy,
     NormalizationMode,
 )

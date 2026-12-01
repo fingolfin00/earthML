@@ -4,7 +4,6 @@ from .module import (
     EarthMLLightningModule,
     SplitDataModule,
     SingleMonthBatchSampler,
-    SplitStrategy,
 )
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
@@ -17,10 +16,15 @@ from .metrics import (
     MaskedStdRatio,
 )
 from .diagnostics import diagnostics
-from .normalize import Normalize, MonthlyNormalize, NormalizationMode
+from .normalize import Normalize, MonthlyNormalize
 from .utils import call_loss, resolve_loss
 from .losses import build_loss
 from .nets import build_net
+from .fields import (
+    save_normalized_fields,
+    get_normalized_dataset,
+    get_normalized_fields,
+)
 
 __all__ = [
     # Callbacks
@@ -30,7 +34,6 @@ __all__ = [
     "EarthMLLightningModule",
     "SplitDataModule",
     "SingleMonthBatchSampler",
-    "SplitStrategy",
     # Torch datasets
     "XarrayDataset",
     "XarraySubset",
@@ -47,11 +50,14 @@ __all__ = [
     # Normalizers
     "Normalize",
     "MonthlyNormalize",
-    "NormalizationMode",
     # Loss
     "call_loss",
     "resolve_loss",
     "build_loss",
     # Net
     "build_net",
+    # Fields
+    "save_normalized_fields",
+    "get_normalized_dataset",
+    "get_normalized_fields",
 ]

@@ -15,6 +15,8 @@ from .definitions import (
     ClimPeriod,
     TimeDimBasis,
     TargetMode,
+    SplitStrategy,
+    NormalizationMode,
 )
 
 from .settings import Settings
@@ -86,6 +88,8 @@ __all__ = [
     "AggFieldName",
     "TimeRangeSplit",
     "TargetMode",
+    "SplitStrategy",
+    "NormalizationMode"
     # types
     "T_Xarray",
     # opening and saving utils

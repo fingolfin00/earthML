@@ -15,6 +15,7 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from torchmetrics import MetricCollection
 
 from ..logging import get_logger
+from ..base import SplitStrategy
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
     MaskedBias,
@@ -33,13 +34,6 @@ from .metrics import (
 
 
 logger = get_logger(__name__)
-
-
-SplitStrategy = Literal[
-    "explicit",  # separately supplied train and validation datasets
-    "time",      # chronological percentage split by initialization time
-    "random",    # random percentage split by initialization time
-]
 
 Stage = Literal[
     "train",

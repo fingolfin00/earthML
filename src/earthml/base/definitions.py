@@ -4,7 +4,7 @@ from typing import Dict, Optional, Any, Literal, cast
 from enum import StrEnum
 
 import pandas as pd
-
+import torch
 
 TargetMode = Literal[
     "analysis",
@@ -34,6 +34,18 @@ FieldName = Literal[
     "squared_error_improvement",
 ]
 
+SplitStrategy = Literal[
+    "explicit",  # separately supplied train and validation datasets
+    "time",      # chronological percentage split by initialization time
+    "random",    # random percentage split by initialization time
+]
+
+NormalizationMode = float | int | torch.Tensor | Literal[
+    "global",
+    "channel",
+    "gridpoint",
+    "sample",
+]
 
 AggFieldName = Literal[
     "mean_absolute_correction",

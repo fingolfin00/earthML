@@ -4,14 +4,11 @@ from typing import Literal, Sequence
 import joblib, torch
 
 from ..logging import get_logger
+from ..base import NormalizationMode
 from .dataset import XarrayDataset, XarraySubset
 
 
 logger = get_logger(__name__)
-
-
-NormalizationMode = float | int | torch.Tensor | Literal["global", "channel", "gridpoint", "sample"]
-
 
 class Normalize:
     """Independently configure mean and standard deviation.
