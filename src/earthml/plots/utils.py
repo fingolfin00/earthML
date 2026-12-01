@@ -370,7 +370,7 @@ def smart_tick_formatter(ticks):
             break
 
     def fixed_format(x):
-        if np.isclose(x, 0):
+        if x == 0:
             return "0"
 
         label = f"{x:.{fixed_precision}f}"
@@ -385,7 +385,7 @@ def smart_tick_formatter(ticks):
     # ----------------------------------------------------------
 
     def scientific_format(x, precision):
-        if np.isclose(x, 0):
+        if x == 0:
             return "0"
 
         return (
@@ -431,8 +431,17 @@ def smart_tick_formatter(ticks):
     fixed_length = max(map(len, fixed_labels))
     scientific_length = max(map(len, scientific_labels))
 
+    nonzero_ticks = np.abs(finite_ticks[finite_ticks != 0])
+
+    force_decimal = (
+        nonzero_ticks.size > 0
+        and nonzero_ticks.min() >= 1e-4
+        and nonzero_ticks.max() < 1
+    )
+
     use_scientific = (
-        scientific_length < fixed_length
+        not force_decimal
+        and scientific_length < fixed_length
     )
 
     def formatter(x, _):
