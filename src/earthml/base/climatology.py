@@ -6,10 +6,9 @@ import xarray as xr
 
 from dask.diagnostics.progress import ProgressBar
 
-from ..base import (
-    LeadtimeUnit,
-    ClimPeriod,
-    Settings,
+from .definitions import LeadtimeUnit, ClimPeriod
+from .settings import Settings
+from .datasets import (
     open_zarr,
     open_zarr_var,
     T_Xarray,
@@ -18,6 +17,102 @@ from ..base import (
     save_zarr,
     safe_chunk_spec,
 )
+
+def stack_hour_clim(
+    da: xr.DataArray,
+    clim_period: ClimPeriod = ClimPeriod.MONTH,
+) -> xr.DataArray:
+    if clim_period == ClimPeriod.DAYOFYEAR_HOUR:
+        dims = ("dayofyear", "hour")
+        new_dim = "dayofyear_hour"
+        formatter = lambda d, h: f"{int(d):03d}_{int(h):02d}"
+    elif clim_period == ClimPeriod.DAY_HOUR:
+        dims = ("day", "hour")
+        new_dim = "day_hour"
+        formatter = lambda d, h: f"{int(d):02d}_{int(h):02d}"
+    elif clim_period == ClimPeriod.MONTH_HOUR:
+        dims = ("month", "hour")
+        new_dim = "month_hour"
+        formatter = lambda m, h: f"{int(m):02d}_{int(h):02d}"
+    else:
+        return da
+
+    if not set(dims) <= set(da.dims):
+        return da
+
+    zero_dims = {d: s for d, s in da.sizes.items() if s == 0}
+    if zero_dims:
+        raise ValueError(
+            f"Cannot stack climatology with empty dimension(s): {zero_dims}. "
+            f"Full sizes: {dict(da.sizes)}"
+        )
+
+    other_dims = [d for d in da.dims if d not in dims]
+    da = da.transpose(*other_dims, *dims)
+
+    # Make the two small climatology dims single chunks before reshape.
+    da = da.chunk({dims[0]: -1, dims[1]: -1})
+
+    da = da.stack({new_dim: dims}, create_index=False)
+
+    vals0 = da[dims[0]].values
+    vals1 = da[dims[1]].values
+
+    da = da.assign_coords({
+        new_dim: [
+            formatter(v0, v1)
+            for v0, v1 in zip(vals0, vals1)
+        ]
+    })
+
+    return da.drop_vars(dims, errors="ignore")
+
+
+def clim_group_dims(clim_period: ClimPeriod = ClimPeriod.MONTH) -> tuple[str, ...]:
+    if clim_period == "dayofyear_hour":
+        return ("dayofyear", "hour")
+    if clim_period == "day_hour":
+        return ("day", "hour")
+    if clim_period == "month_hour":
+        return ("month", "hour")
+    return (clim_period,)
+
+def groupby_period(
+    da: xr.DataArray,
+    time_dim: str,
+    clim_period: ClimPeriod = ClimPeriod.MONTH,
+):
+    if clim_period == "dayofyear_hour":
+        return da.assign_coords(
+            dayofyear_hour=(
+                time_dim,
+                da[time_dim].dt.dayofyear.astype(str).str.zfill(3).data
+                + "_"
+                + da[time_dim].dt.hour.astype(str).str.zfill(2).data
+            )
+        ).groupby("dayofyear_hour")
+
+    if clim_period == "day_hour":
+        return da.assign_coords(
+            day_hour=(
+                time_dim,
+                da[time_dim].dt.day.astype(str).str.zfill(2).data
+                + "_"
+                + da[time_dim].dt.hour.astype(str).str.zfill(2).data
+            )
+        ).groupby("day_hour")
+
+    if clim_period == "month_hour":
+        return da.assign_coords(
+            month_hour=(
+                time_dim,
+                da[time_dim].dt.month.astype(str).str.zfill(2).data
+                + "_"
+                + da[time_dim].dt.hour.astype(str).str.zfill(2).data
+            )
+        ).groupby("month_hour")
+
+    return da.groupby(f"{time_dim}.{clim_period}")
 
 
 def calculate_climatology(

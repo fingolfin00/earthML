@@ -1,4 +1,7 @@
 from .definitions import (
+    FieldName,
+    AggFieldName,
+    TimeRangeSplit,
     Region,
     Leadtime,
     LeadtimeUnit,
@@ -27,6 +30,9 @@ from .datasets import (
     select_target_for_lead,
     subset_dataset,
     get_and_subset_datasets,
+    select_time_range,
+    get_valid_spatial_range,
+    select_leadtimes,
 )
 
 from .coords import (
@@ -45,6 +51,21 @@ from .aggregate import (
     aggregate_leadtime_ds_dayweighted,
 )
 
+from .climatology import (
+    calculate_climatology,
+    calculate_save_and_subset_climatologies,
+    select_clim_for_time,
+    clim_group_dims,
+    stack_hour_clim,
+    groupby_period,
+)
+
+from .fields import (
+    Fields,
+    get_physical_fields,
+    get_physical_anomaly_fields,
+)
+
 __all__ = [
     # dataclasses
     "Region",
@@ -59,8 +80,12 @@ __all__ = [
     "RegionName",
     "ClimPeriod",
     "TimeDimBasis",
-    "TargetMode",
     "Settings",
+    # literals
+    "FieldName",
+    "AggFieldName",
+    "TimeRangeSplit",
+    "TargetMode",
     # types
     "T_Xarray",
     # opening and saving utils
@@ -74,6 +99,9 @@ __all__ = [
     "select_target_for_lead",
     "subset_dataset",
     "get_and_subset_datasets",
+    "select_time_range",
+    "get_valid_spatial_range",
+    "select_leadtimes",
     # coords utils
     "ensure_time_coord",
     "normalize_lon_range",
@@ -84,4 +112,15 @@ __all__ = [
     "aggregate_leadtime_da_dayweighted",
     "aggregate_leadtime_ds",
     "aggregate_leadtime_ds_dayweighted",
+    # climatology
+    "calculate_climatology",
+    "calculate_save_and_subset_climatologies",
+    "select_clim_for_time",
+    "clim_group_dims",
+    "stack_hour_clim",
+    "groupby_period",
+    # fields
+    "Fields",
+    "get_physical_fields",
+    "get_physical_anomaly_fields",
 ]

@@ -12,11 +12,19 @@ from dask.diagnostics.progress import ProgressBar
 
 from .settings import Settings
 from .coords import ensure_time_coord, normalize_lon_range
-from. definitions import LeadtimeUnit, Region
+from .definitions import (
+    Leadtime,
+    LeadtimeUnit,
+    Region,
+    TimeRangeSplit,
+)
 
 
 T_Xarray = TypeVar("T_Xarray", xr.DataArray, xr.Dataset)
 
+# ======================================================
+# Zarr
+# ======================================================
 
 def open_zarr(
     path: str | Path,
@@ -175,6 +183,36 @@ def save_zarr(
 
     return ds
 
+# ======================================================
+# Selection and subset
+# ======================================================
+
+def select_time_range(
+    s: Settings,
+    time_range: tuple[str, str] | TimeRangeSplit,
+) -> tuple[str, str]:
+    """Resolve an experiment split into a start/end time range."""
+
+    if time_range == "train":
+        return s.train_start, s.train_end
+
+    elif time_range == "val":
+        return s.val_start, s.val_end
+
+    elif time_range == "test":
+        return s.test_start, s.test_end
+
+    elif time_range == "train_val":
+        return s.train_start, s.val_end
+
+    elif time_range == "full":
+        return s.train_start, s.test_end
+
+    elif isinstance(time_range, tuple):
+        return time_range
+
+    else:
+        raise ValueError(f"Invalid time_range={time_range!r}")
 
 def get_and_subset_datasets(
     s: Settings,
@@ -452,6 +490,84 @@ def select_target_for_lead(
 
     return cast(T_Xarray, target_match)
 
+def select_leadtimes(
+    s: Settings,
+    wanted_leadtimes: Sequence[int] | None = None,
+) -> Sequence[int]:
+    """Resolve and validate requested experiment leadtimes."""
+
+    selected_leadtimes = (
+        s.leadtimes
+        if wanted_leadtimes is None
+        else wanted_leadtimes
+    )
+
+    missing_leadtimes = (
+        set(selected_leadtimes) - set(s.leadtimes)
+    )
+
+    if missing_leadtimes:
+        raise ValueError(
+            f"Requested leadtimes {sorted(missing_leadtimes)} "
+            f"are not available. "
+            f"Available leadtimes: {list(s.leadtimes)}"
+        )
+
+    return selected_leadtimes
+
+
+def valid_times_from_forecast(
+    fc: xr.DataArray | xr.Dataset,
+    lead: int,
+    leadtime_units: LeadtimeUnit,
+    lead_period_offset: int = -1,
+) -> xr.DataArray:
+    return valid_times_from_init_times(
+        init_times=fc.time,
+        lead=lead,
+        leadtime_units=leadtime_units,
+        lead_period_offset=lead_period_offset,
+    )
+
+def common_time_range(
+    fc: xr.DataArray | xr.Dataset,
+    an: xr.DataArray | xr.Dataset,
+    max_lead: int,
+    leadtime_units: LeadtimeUnit,
+    lead_period_offset: int = -1,
+) -> T_Xarray:
+    """Drop forecast initializations whose verifying an time is unavailable."""
+    valid_times = valid_times_from_forecast(
+        fc=fc,
+        lead=max_lead,
+        leadtime_units=leadtime_units,
+        lead_period_offset=lead_period_offset,
+    )
+    available_an_times = set(pd.to_datetime(an.time.values))
+    keep = [pd.Timestamp(t.item()) in available_an_times for t in valid_times.values]
+
+    return cast(T_Xarray, fc.isel(time=keep))
+
+
+def get_valid_spatial_range(
+    s: Settings,
+) -> tuple[
+    tuple[float, float] | None,
+    tuple[float, float] | None,
+]:
+    """Return the latitude and longitude bounds of an experiment."""
+
+    lat_range, lon_range = (
+        list(s.region.values())
+        if s.region is not None
+        else (None, None)
+    )
+
+    return lat_range, lon_range
+
+# ======================================================
+# Build analysis
+# ======================================================
 
 def build_analysis_for_forecast_leadtimes(
     fc_all: xr.DataArray,
@@ -525,37 +641,3 @@ def build_analysis_for_forecast_leadtimes(
         join="inner",
         combine_attrs="override",
     )
-
-
-def valid_times_from_forecast(
-    fc: xr.DataArray | xr.Dataset,
-    lead: int,
-    leadtime_units: LeadtimeUnit,
-    lead_period_offset: int = -1,
-) -> xr.DataArray:
-    return valid_times_from_init_times(
-        init_times=fc.time,
-        lead=lead,
-        leadtime_units=leadtime_units,
-        lead_period_offset=lead_period_offset,
-    )
-
-
-def common_time_range(
-    fc: xr.DataArray | xr.Dataset,
-    an: xr.DataArray | xr.Dataset,
-    max_lead: int,
-    leadtime_units: LeadtimeUnit,
-    lead_period_offset: int = -1,
-) -> T_Xarray:
-    """Drop forecast initializations whose verifying an time is unavailable."""
-    valid_times = valid_times_from_forecast(
-        fc=fc,
-        lead=max_lead,
-        leadtime_units=leadtime_units,
-        lead_period_offset=lead_period_offset,
-    )
-    available_an_times = set(pd.to_datetime(an.time.values))
-    keep = [pd.Timestamp(t.item()) in available_an_times for t in valid_times.values]
-
-    return cast(T_Xarray, fc.isel(time=keep))

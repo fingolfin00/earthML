@@ -33,6 +33,19 @@ if TYPE_CHECKING:
         aggregate_leadtime_da_dayweighted,
 
         ensure_time_coord,
+
+        FieldName,
+        AggFieldName,
+        TimeRangeSplit,
+
+        Fields,
+        get_physical_fields,
+        get_physical_anomaly_fields,
+
+        clim_group_dims,
+        select_time_range,
+        get_valid_spatial_range,
+        select_leadtimes,
     )
 
     from .misc import (
@@ -92,6 +105,9 @@ __all__ = [
     "Settings",
     "ClimPeriod",
     "TargetMode",
+    "FieldName",
+    "AggFieldName",
+    "TimeRangeSplit",
     # misc
     "Dask",
     "Table",
@@ -126,6 +142,10 @@ __all__ = [
     "save_zarr",
     "safe_chunk_spec",
     "ensure_time_coord",
+    "select_time_range",
+    "get_valid_spatial_range",
+    "select_leadtimes",
+    "clim_group_dims",
     # aggregation
     "aggregate_leadtime_ds",
     "aggregate_leadtime_da",
@@ -134,6 +154,8 @@ __all__ = [
     "calculate_climatology",
     "calculate_save_and_subset_climatologies",
     "select_clim_for_time",
+    "stack_hour_clim",
+    "groupby_period",
     # logging
     "EarthMLLogger",
     "add_file_handler",
@@ -141,6 +163,10 @@ __all__ = [
     "get_logger",
     "log_renderable",
     "remove_file_handler",
+    # fields
+    "Fields",
+    "get_physical_fields",
+    "get_physical_anomaly_fields",
 ]
 
 # Lazy dynamical imports
@@ -153,6 +179,9 @@ _EXPORTS = {
     "ClimPeriod": (".base", "ClimPeriod"),
     "TargetMode": (".base", "TargetMode"),
     "Settings": (".base", "Settings"),
+    "FieldName": (".base", "FieldName"),
+    "AggFieldName": (".base", "AggFieldName"),
+    "TimeRangeSplit": (".base", "TimeRangeSplit"),
 
     "open_zarr": (".base", "open_zarr"),
     "open_zarr_var": (".base", "open_zarr_var"),
@@ -175,7 +204,7 @@ _EXPORTS = {
 
     "PiBRdY": (".plots", "PiBRdY"),
     "WRdY": (".plots", "WRdY"),
-    "WRdY": (".plots", "WRdY"),
+    "SeqPiBRdY": (".plots", "SeqPiBRdY"),
     "SeqBYRd": (".plots", "SeqBYRd"),
     "SeqBPi": (".plots", "SeqBPi"),
     "SeqWRdY": (".plots", "SeqWRdY"),
@@ -192,12 +221,14 @@ _EXPORTS = {
     "SplitDataModule": (".neural", "SplitDataModule"),
     "SingleMonthBatchSampler": (".neural", "SingleMonthBatchSampler"),
 
-
     "get_metrics": (".metrics", "get_metrics"),
 
-    "calculate_climatology": (".metrics", "calculate_climatology"),
-    "calculate_save_and_subset_climatologies": (".metrics", "calculate_save_and_subset_climatologies"),
-    "select_clim_for_time": (".metrics", "select_clim_for_time"),
+    "calculate_climatology": (".base", "calculate_climatology"),
+    "calculate_save_and_subset_climatologies": (".base", "calculate_save_and_subset_climatologies"),
+    "select_clim_for_time": (".base", "select_clim_for_time"),
+    "stack_hour_clim": (".base", "stack_hour_clim"),
+    "groupby_period": (".base", "groupby_period"),
+    "clim_group_dims": (".base", "clim_group_dims"),
 
     "EarthMLLogger": (".logging", "EarthMLLogger"),
     "add_file_handler": (".logging", "add_file_handler"),
@@ -205,6 +236,14 @@ _EXPORTS = {
     "get_logger": (".logging", "get_logger"),
     "log_renderable": (".logging", "log_renderable"),
     "remove_file_handler": (".logging", "remove_file_handler"),
+
+    "Fields": (".base", "Fields"),
+    "get_physical_fields": (".base", "get_physical_fields"),
+    "get_physical_anomaly_fields": (".base", "get_physical_anomaly_fields"),
+
+    "select_time_range": (".base", "select_time_range"),
+    "get_valid_spatial_range": (".base", "get_valid_spatial_range"),
+    "select_leadtimes": (".base", "select_leadtimes"),
 }
 
 

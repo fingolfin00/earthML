@@ -15,6 +15,41 @@ TargetMode = Literal[
     "anomaly_residual_realization",
 ]
 
+FieldName = Literal[
+    # Original fields
+    "input",
+    "baseline",
+    "target",
+    "corrected",
+
+    # Errors and corrections
+    "input_error",
+    "corrected_error",
+    "ideal_correction",
+    "correction",
+
+    # Squared errors
+    "input_squared_error",
+    "corrected_squared_error",
+    "squared_error_improvement",
+]
+
+
+AggFieldName = Literal[
+    "mean_absolute_correction",
+    "mean_absolute_positive_correction",
+    "mean_absolute_negative_correction",
+]
+
+
+TimeRangeSplit = Literal[
+    "train",
+    "val",
+    "test",
+    "train_val",
+    "full",
+]
+
 
 @dataclass(frozen=True)
 class Region:

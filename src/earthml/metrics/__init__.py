@@ -38,7 +38,7 @@ from .significance import (
     get_metric_improvement_significance,
 )
 
-from .climatology import (
+from ..base.climatology import (
     calculate_climatology,
     calculate_save_and_subset_climatologies,
     select_clim_for_time,
