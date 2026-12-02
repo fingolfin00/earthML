@@ -270,6 +270,20 @@ def build_normalized_dataset(
             reshape(baseline_climatological),
         )
 
+    # Preserve the physical realization label of each separate NN sample
+    # Pair normalized and physical members by label rather than relying solely on the packing order
+    realization_dim = ref_ds.earthml.guessed_dims.realization
+    if (
+        n_samples_per_init > 1
+        and dataset.channel_representation in {"variable", "init_period"}
+        and realization_dim is not None
+        and realization_dim in ref_ds.dims
+        and ref_ds.sizes[realization_dim] == n_samples_per_init
+    ):
+        ds = ds.assign_coords(
+            sample_realization=("sample_within_init", ref_ds[realization_dim].values),
+        )
+
     # ------------------------------------------------------
     # Remove singleton sample dimension
     # ------------------------------------------------------
