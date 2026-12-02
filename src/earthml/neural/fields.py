@@ -44,6 +44,7 @@ def build_normalized_dataset(
     predictions: torch.Tensor,
     baseline: torch.Tensor,
     baseline_zero_correction: torch.Tensor | None = None,
+    baseline_climatological: torch.Tensor | None = None,
 ) -> xr.Dataset:
     """Construct an xarray dataset from normalized NN tensors."""
 
@@ -72,9 +73,13 @@ def build_normalized_dataset(
         baseline_zero_correction is not None
         and baseline_zero_correction.shape != targets.shape
     ):
-        raise ValueError(
-            "Zero-correction baseline/target shape mismatch"
-        )
+        raise ValueError("Zero-correction baseline/target shape mismatch")
+
+    if (
+        baseline_climatological is not None
+        and baseline_climatological.shape != targets.shape
+    ):
+        raise ValueError("Climatological baseline/target shape mismatch")
 
     # ------------------------------------------------------
     # Reference dataset and coordinates
@@ -233,7 +238,7 @@ def build_normalized_dataset(
         attrs={
             "description": (
                 "Normalized NN input, target, prediction "
-                "and original-forecast baseline"
+                "and forecast baselines"
             ),
             "sample_target_mean": dataset.sample_target_mean,
             "sample_target_std": dataset.sample_target_std,
@@ -257,6 +262,12 @@ def build_normalized_dataset(
         ds["baseline_zero_correction"] = (
             target_dims,
             reshape(baseline_zero_correction),
+        )
+
+    if baseline_climatological is not None:
+        ds["baseline_climatological"] = (
+            target_dims,
+            reshape(baseline_climatological),
         )
 
     # ------------------------------------------------------
@@ -288,8 +299,9 @@ def save_normalized_fields(
     baseline: torch.Tensor,
     filepath: Path,
     baseline_zero_correction: torch.Tensor | None = None,
+    baseline_climatological: torch.Tensor | None = None,
 ) -> None:
-    """Save normalized NN tensors to Zarr."""
+    """Save normalized NN tensors to Zarr"""
 
     ds = build_normalized_dataset(
         dataset=dataset,
@@ -298,6 +310,7 @@ def save_normalized_fields(
         predictions=predictions,
         baseline=baseline,
         baseline_zero_correction=baseline_zero_correction,
+        baseline_climatological=baseline_climatological,
     )
 
     save_zarr(
@@ -318,10 +331,17 @@ def get_normalized_baseline(
     months: torch.Tensor,
     fc_clim: xr.Dataset | None,
     an_clim: xr.Dataset | None,
+    *,
+    climatological: bool = False,
 ) -> torch.Tensor:
     """
-    Original forecast expressed in the NN's normalized target space
-    Supports all target modes and both realization-as-sample and realization-as-channel output layouts
+    Forecast baseline expressed in normalized NN target space.
+
+    climatological=False:
+        Original dynamical forecast.
+
+    climatological=True:
+        Forecast after conventional climatological bias correction.
     """
     raw_target = dataset.y.detach().float().cpu()
     n_samples, n_channels, height, width = raw_target.shape
@@ -341,9 +361,7 @@ def get_normalized_baseline(
     # For deterministic anomaly-residual mode, the target uses the ensemble-mean forecast anomaly
     def climatology_difference() -> torch.Tensor:
         if fc_clim is None or an_clim is None:
-            raise ValueError(
-                f"Climatologies are required for target_mode={s.target_mode!r}"
-            )
+            raise ValueError(f"Climatologies are required for target_mode={s.target_mode!r}")
 
         ref = dataset.target_ds
         time_dim = ref.earthml.guessed_dims.time
@@ -364,7 +382,13 @@ def get_normalized_baseline(
         an = select_clim_for_time(an_clim, times, s.clim_period)[s.var_an]
 
         # The deterministic residual anomaly is defined using an ensemble mean of forecast anomalies
-        if s.target_mode == "anomaly_residual" and "realization" in fc.dims:
+        if (
+            s.target_mode in {
+                "residual",
+                "anomaly_residual",
+            }
+            and "realization" in fc.dims
+        ):
             fc = fc.mean("realization", skipna=True)
 
         delta = (fc - an).sel({
@@ -426,14 +450,40 @@ def get_normalized_baseline(
 
     if s.target_mode == "analysis":
         baseline_raw = forecast_tensor()
-    elif s.target_mode in {"residual", "residual_realization"}:
-        baseline_raw = torch.zeros_like(raw_target)
-    elif s.target_mode == "anomaly":
-        baseline_raw = forecast_tensor() + climatology_difference()
+
+        if climatological:
+            baseline_raw = (
+                baseline_raw - climatology_difference()
+            )
+
     elif s.target_mode in {
-        "anomaly_residual", "anomaly_residual_realization",
+        "residual",
+        "residual_realization",
     }:
-        baseline_raw = climatology_difference()
+        baseline_raw = (
+            -climatology_difference()
+            if climatological
+            else torch.zeros_like(raw_target)
+        )
+
+    elif s.target_mode == "anomaly":
+        baseline_raw = forecast_tensor()
+
+        if not climatological:
+            baseline_raw = (
+                baseline_raw + climatology_difference()
+            )
+
+    elif s.target_mode in {
+        "anomaly_residual",
+        "anomaly_residual_realization",
+    }:
+        baseline_raw = (
+            torch.zeros_like(raw_target)
+            if climatological
+            else climatology_difference()
+        )
+
     else:
         raise ValueError(f"Unsupported target_mode={s.target_mode!r}")
 
@@ -453,16 +503,51 @@ def get_normalized_baseline(
 
 
 def get_normalized_zero_correction_baseline(
+    s: Settings,
     dataset: XarrayDataset,
     normalize_target: Normalize | MonthlyNormalize,
     target_sample_kwargs: dict,
     months: torch.Tensor,
 ) -> torch.Tensor:
-    """Zero physical correction expressed in normalized target space."""
+    """Forecast without ML correction in normalized target space.
 
-    baseline_raw = torch.zeros_like(
-        dataset.y.detach().float().cpu()
-    )
+    For anomaly modes, the baseline includes climatological
+    bias correction but no learned correction.
+    """
+
+    raw_target = dataset.y.detach().float().cpu()
+
+    if s.target_mode in {
+        "analysis",
+        "anomaly",
+    }:
+        indices = list(
+            dataset.target_to_input_channel_indices()
+        )
+
+        baseline_raw = (
+            dataset.x.detach().float().cpu()[:, indices]
+        )
+
+    elif s.target_mode in {
+        "residual",
+        "residual_realization",
+        "anomaly_residual",
+        "anomaly_residual_realization",
+    }:
+        baseline_raw = torch.zeros_like(raw_target)
+
+    else:
+        raise ValueError(
+            f"Unsupported target_mode={s.target_mode!r}"
+        )
+
+    if baseline_raw.shape != raw_target.shape:
+        raise ValueError(
+            "Zero-correction baseline/target shape mismatch: "
+            f"{tuple(baseline_raw.shape)} != "
+            f"{tuple(raw_target.shape)}"
+        )
 
     baseline_norm = normalize_target(
         baseline_raw,
@@ -617,6 +702,7 @@ def get_normalized_fields(
     baseline: Literal[
         "baseline",
         "baseline_zero_correction",
+        "baseline_climatological",
     ] = "baseline",
 ) -> Fields:
     """
@@ -1137,13 +1223,11 @@ def reconstruct_normalized_fields(
     # Physical prediction -> raw NN target representation
     # ------------------------------------------------------
 
-    # Individual prediction stores use var_an.
-    # Other physical stores may use var_fc.
+    # Individual prediction stores use var_an
+    # Other physical stores may use var_fc
     if s.var_an not in physical_predictions:
         if s.var_fc not in physical_predictions:
-            raise ValueError(
-                "Cannot identify physical prediction variable"
-            )
+            raise ValueError("Cannot identify physical prediction variable")
 
         physical_predictions = physical_predictions.rename({
             s.var_fc: s.var_an,
@@ -1210,22 +1294,28 @@ def reconstruct_normalized_fields(
     # Normalized zero-correction baseline
     # ------------------------------------------------------
 
-    zero_correction_norm = None
+    zero_correction_norm = get_normalized_zero_correction_baseline(
+        s=s,
+        dataset=dataset,
+        normalize_target=normalize_target,
+        target_sample_kwargs=target_sample_kwargs,
+        months=months,
+    )
 
-    if s.target_mode in {
-        "residual",
-        "residual_realization",
-        "anomaly_residual",
-        "anomaly_residual_realization",
-    }:
-        zero_correction_norm = (
-            get_normalized_zero_correction_baseline(
-                dataset=dataset,
-                normalize_target=normalize_target,
-                target_sample_kwargs=target_sample_kwargs,
-                months=months,
-            )
-        )
+    # ------------------------------------------------------
+    # Normalized climatological baseline
+    # ------------------------------------------------------
+
+    climatological_norm = get_normalized_baseline(
+        s=s,
+        dataset=dataset,
+        normalize_target=normalize_target,
+        target_sample_kwargs=target_sample_kwargs,
+        months=months,
+        fc_clim=fc_clim,
+        an_clim=an_clim,
+        climatological=True,
+    )
 
     # ------------------------------------------------------
     # Construct normalized dataset
@@ -1238,6 +1328,7 @@ def reconstruct_normalized_fields(
         predictions=predictions_norm,
         baseline=baseline_norm,
         baseline_zero_correction=zero_correction_norm,
+        baseline_climatological=climatological_norm,
     )
 
     ds.attrs["normalized_source"] = "reconstructed"
@@ -1253,28 +1344,20 @@ def reconstruct_normalized_dataset(
     interpolate_analysis: bool,
     allow_refit: bool = True,
 ) -> xr.Dataset:
-    """Reconstruct normalized fields for an existing experiment."""
+    """Reconstruct normalized fields for an existing experiment"""
 
     # ------------------------------------------------------
     # Validate supported configurations
     # ------------------------------------------------------
 
     if s.regional_training:
-        raise NotImplementedError(
-            "Regional normalized reconstruction is not yet supported"
-        )
+        raise NotImplementedError("Regional normalized reconstruction is not yet supported")
 
     if s.separate_training_by_init_period is not None:
-        raise NotImplementedError(
-            "Separate initialization-period reconstruction "
-            "is not yet supported"
-        )
+        raise NotImplementedError("Separate initialization-period reconstruction is not yet supported")
 
     if s.split_strategy != "explicit":
-        raise NotImplementedError(
-            "This reconstruction implementation requires "
-            "split_strategy='explicit'"
-        )
+        raise NotImplementedError("This reconstruction implementation requires split_strategy='explicit'")
 
     if split not in {"train", "val", "test"}:
         raise ValueError(f"Unsupported split={split!r}")
@@ -1286,9 +1369,7 @@ def reconstruct_normalized_dataset(
     )
 
     if any(lt not in s.leadtimes for lt in leadtimes):
-        raise ValueError(
-            f"Requested leadtimes must belong to {s.leadtimes}"
-        )
+        raise ValueError(f"Requested leadtimes must belong to {s.leadtimes}")
 
     # Match the neural member ordering in _combine_predictions().
     members = (
@@ -1334,6 +1415,7 @@ def reconstruct_normalized_dataset(
                 materialize=False,
                 orography_ds=orography_ds,
                 defer_dataset_creation=False,
+                compute_climatologies=True,
             )
 
             train_dataset = prepared["train"]

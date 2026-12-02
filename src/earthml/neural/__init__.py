@@ -107,6 +107,7 @@ __all__ = [
     # Net
     "build_net",
     # Fields
+    "build_normalized_dataset",
     "save_normalized_fields",
     "get_normalized_baseline",
     "get_normalized_zero_correction_baseline",

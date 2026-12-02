@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         # Fields
         Fields,
         get_physical_fields,
+        get_physical_climatological_baseline,
         get_physical_anomaly_fields,
     )
 
@@ -142,6 +143,7 @@ if TYPE_CHECKING:
 
         # Normalized fields
         build_normalized_dataset,
+        load_or_fit_normalizers,
         save_normalized_fields,
         get_normalized_baseline,
         get_normalized_zero_correction_baseline,
@@ -214,6 +216,7 @@ __all__ = [
     # Physical fields
     "Fields",
     "get_physical_fields",
+    "get_physical_climatological_baseline",
     "get_physical_anomaly_fields",
 
     # Misc
@@ -286,8 +289,8 @@ __all__ = [
     "drop_zero_valid_target_samples",
     "make_train_test_datasets_for_leadtime",
     "make_leadtime_datasets",
-    "target_to_physical"
-    "physical_to_target"
+    "target_to_physical",
+    "physical_to_target",
 
     # Reconstruction
     "reconstruct_normalized_fields",
@@ -363,6 +366,7 @@ _EXPORTS = {
     # Physical fields
     "Fields": (".base", "Fields"),
     "get_physical_fields": (".base", "get_physical_fields"),
+    "get_physical_climatological_baseline": (".base", "get_physical_climatological_baseline"),
     "get_physical_anomaly_fields": (".base", "get_physical_anomaly_fields"),
 
     # Misc

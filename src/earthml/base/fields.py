@@ -26,6 +26,7 @@ from .climatology import (
     calculate_save_and_subset_climatologies,
     stack_hour_clim,
     groupby_period,
+    select_clim_for_time,
 )
 
 
@@ -356,6 +357,97 @@ def get_physical_fields(
         )
 
     return fields
+
+
+def get_physical_climatological_baseline(
+    s: Settings,
+    fields: Fields,
+    clim_time_range: tuple[str, str] | TimeRangeSplit = "train",
+    clim_period: ClimPeriod = ClimPeriod.MONTH,
+    clim_rolling_window: int | None = None,
+    interpolate: bool = True,
+    recalculate_climatology: bool = False,
+    build_analysis: bool = True,
+) -> xr.DataArray:
+    """Conventional climatological bias correction in physical space."""
+
+    valid_clim_time_range = select_time_range(
+        s,
+        clim_time_range,
+    )
+
+    valid_lat_range, valid_lon_range = get_valid_spatial_range(s)
+
+    fc_clim, an_clim, _ = (
+        calculate_save_and_subset_climatologies(
+            s,
+            leadtime_units=LeadtimeUnit(s.leadtime_unit),
+            force=recalculate_climatology,
+            clim_period=clim_period,
+            rolling_window=clim_rolling_window,
+            rolling_center=True,
+            rolling_min_periods=1,
+            lat_range=valid_lat_range,
+            lon_range=valid_lon_range,
+            time_range=valid_clim_time_range,
+            interpolate=interpolate,
+            build_analysis=build_analysis,
+            include_mlfc=False,
+        )
+    )
+
+    fc = fields.input
+
+    time_dim = fc.earthml.guessed_dims.time
+    leadtime_dim = fc.earthml.guessed_dims.leadtime
+
+    if time_dim is None or leadtime_dim is None:
+        raise ValueError(
+            "Cannot identify time or leadtime dimension"
+        )
+
+    leadtimes = fc[leadtime_dim].values
+    times = fc[time_dim].values
+
+    fc_clim = fc_clim.sel({
+        leadtime_dim: leadtimes,
+    })
+
+    an_clim = an_clim.sel({
+        leadtime_dim: leadtimes,
+    })
+
+    fc_clim_da = select_clim_for_time(
+        fc_clim,
+        times,
+        clim_period,
+        time_dim=time_dim,
+    )[s.var_file_fc]
+
+    an_clim_da = select_clim_for_time(
+        an_clim,
+        times,
+        clim_period,
+        time_dim=time_dim,
+    )[s.var_file_an]
+
+    fc, fc_clim_da, an_clim_da = xr.align(
+        fc,
+        fc_clim_da,
+        an_clim_da,
+        join="exact",
+    )
+
+    baseline = (
+        fc - fc_clim_da + an_clim_da
+    )
+
+    baseline.attrs = {
+        **fc.attrs,
+        "long_name": "Climatologically corrected forecast",
+    }
+
+    return baseline
 
 
 def get_physical_anomaly_fields(

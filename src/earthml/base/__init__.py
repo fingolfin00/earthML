@@ -65,6 +65,7 @@ from .climatology import (
 from .fields import (
     Fields,
     get_physical_fields,
+    get_physical_climatological_baseline,
     get_physical_anomaly_fields,
 )
 
@@ -89,7 +90,7 @@ __all__ = [
     "TimeRangeSplit",
     "TargetMode",
     "SplitStrategy",
-    "NormalizationMode"
+    "NormalizationMode",
     # types
     "T_Xarray",
     # opening and saving utils
@@ -126,5 +127,6 @@ __all__ = [
     # fields
     "Fields",
     "get_physical_fields",
+    "get_physical_climatological_baseline",
     "get_physical_anomaly_fields",
 ]

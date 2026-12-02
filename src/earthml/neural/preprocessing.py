@@ -614,6 +614,7 @@ def make_leadtime_datasets(
     materialize: bool = False,
     orography_ds: xr.Dataset | None = None,
     defer_dataset_creation: bool | None = None,
+    compute_climatologies: bool = False,
 ) -> LeadtimeDatasets:
     """Construct leadtime datasets using experiment settings."""
 
@@ -682,6 +683,7 @@ def make_leadtime_datasets(
             s.separate_training_by_init_period
         ),
         defer_dataset_creation=defer_dataset_creation,
+        compute_climatologies=compute_climatologies,
     )
 
 
@@ -1043,6 +1045,7 @@ def make_train_test_datasets_for_leadtime(
     materialize: bool = False,
     separate_training_by_init_period: ClimPeriod | None = None,
     defer_dataset_creation: bool = False,
+    compute_climatologies: bool = False,
 ) -> LeadtimeDatasets:
     logger = get_logger()
     source_initialization_times: dict[str, np.ndarray] = {}
@@ -1104,7 +1107,12 @@ def make_train_test_datasets_for_leadtime(
         an_ds = an_ds.sel(longitude=slice(*lon))
 
     if (
-        target_mode in {"anomaly", "anomaly_residual", "anomaly_residual_realization"}
+        compute_climatologies
+        or target_mode in {
+            "anomaly",
+            "anomaly_residual",
+            "anomaly_residual_realization",
+        }
         or climatology_encoding
         or climatology_error_encoding
     ):

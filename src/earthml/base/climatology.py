@@ -242,6 +242,7 @@ def calculate_save_and_subset_climatologies(
     build_analysis: bool = True,
     coord_rename_fc: Sequence[Sequence[str]] | None = None,
     coord_rename_an: Sequence[Sequence[str]] | None = None,
+    include_mlfc: bool = True,
 ) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset | None]:
     clim_time_range = time_range or (s.train_start, s.train_end)
     region_label = s.region_name or "global"
@@ -289,7 +290,7 @@ def calculate_save_and_subset_climatologies(
         / f"corrected_{clim_label}_climatology.zarr"
     )
 
-    has_mlfc = any(
+    has_mlfc = include_mlfc and any(
         path.exists()
         for path in (
             s.output_mlfc_train,
