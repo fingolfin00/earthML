@@ -741,6 +741,11 @@ def plot_profile(
     profile_tick_rotation: float = 0,
     profile_zero_line: bool = False,
 
+    # Difference line
+    difference_da: xr.DataArray | None = None,
+    difference_color: str = "tab:green",
+    difference_ylim: tuple[float, float] | None = None,
+
     figsize: tuple[float, float] = (12.0, 8.0),
     title_size: float | None = None,
     label_size: float | None = None,
@@ -766,8 +771,17 @@ def plot_profile(
     neural_spread: Literal["std", "minmax"] | None = None,
     neural_spread_alpha: float = 0.18,
     plot_neural_members: bool = False,
+
+    # Linestyles
+    profile_linewidth: float = 1.4,
+    physical_member_alpha: float = 0.25,
+    physical_member_linewidth: float = 0.6,
+    physical_member_linestyle: str = "-",
+    difference_linestyle: str = "--",
+    difference_linewidth: float = 1.4,
     neural_member_alpha: float = 0.35,
     neural_member_linewidth: float = 0.7,
+    neural_member_linestyle: str = "-",
 ) -> None:
     """Plot one or more 1-D metric profiles.
 
@@ -1181,7 +1195,7 @@ def plot_profile(
                             color=color,
                             alpha=neural_member_alpha,
                             linewidth=neural_member_linewidth,
-                            linestyle="-",
+                            linestyle=neural_member_linestyle,
                             zorder=2,
                         )
 
@@ -1287,7 +1301,7 @@ def plot_profile(
                         x,
                         profile.values,
                         linestyle=linestyle,
-                        linewidth=1.4,
+                        linewidth=profile_linewidth,
                         label=curve_label,
                         color=color,
                     )
@@ -1449,8 +1463,9 @@ def plot_profile(
                         member_profile.isel(
                             {realization_dim: j}
                         ).values,
-                        linewidth=0.6,
-                        alpha=0.25,
+                        linewidth=physical_member_linewidth,
+                        linestyle=physical_member_linestyle,
+                        alpha=physical_member_alpha,
                         color=color,
                     )
 
@@ -1771,8 +1786,88 @@ def plot_profile(
 
     ax.grid(True, alpha=0.3)
 
+    # ----------------------------------------------------------
+    # Secondary difference axis
+    # ----------------------------------------------------------
+
+    ax_difference = None
+
+    if difference_da is not None:
+        ax_difference = ax.twinx()
+
+        for value in select_values:
+            difference = difference_da
+
+            if select_dim is not None:
+                difference = difference.sel({select_dim: value})
+
+            if "neural_member" in difference.dims:
+                difference = difference.mean(
+                    "neural_member",
+                    skipna=True,
+                )
+
+            if difference.dims != (profile_dim,):
+                raise ValueError(
+                    f"Unexpected difference profile dimensions: "
+                    f"{difference.dims}"
+                )
+
+            difference = difference.sel(
+                {profile_dim: sample_da[profile_dim]}
+            )
+
+            with ProgressBar():
+                difference = (
+                    difference.reset_coords(drop=True).compute()
+                    / scale
+                )
+
+            x, _ = _get_profile_x(difference)
+
+            ax_difference.plot(
+                x,
+                difference.values,
+                color=difference_color,
+                linestyle=difference_linestyle,
+                linewidth=difference_linewidth,
+                label="MLFC vs FC [Δ]",
+            )
+
+        if plot_labels:
+            ax_difference.set_ylabel(
+                f"Δ {ylabel}",
+                fontsize=label_size,
+                color=difference_color,
+            )
+
+        ax_difference.tick_params(
+            axis="y",
+            labelsize=tick_size,
+            colors=difference_color,
+        )
+
+        ax_difference.spines["right"].set_color(
+            difference_color
+        )
+
+        if difference_ylim is not None:
+            ax_difference.set_ylim(*difference_ylim)
+
+    # ----------------------------------------------------------
+    # Legend
+    # ----------------------------------------------------------
+
     if plot_legend:
         handles, legend_labels = ax.get_legend_handles_labels()
+
+        if ax_difference is not None:
+            difference_handles, difference_labels = (
+                ax_difference.get_legend_handles_labels()
+            )
+
+            handles.extend(difference_handles)
+            legend_labels.extend(difference_labels)
 
         if legend_descriptions:
             if profile_dim == "experiment":
@@ -1820,7 +1915,10 @@ def plot_profile(
                     handles,
                     legend_labels,
                     loc="upper left",
-                    bbox_to_anchor=(1.02, 1),
+                    bbox_to_anchor=(
+                        1.15 if ax_difference is not None else 1.02,
+                        1,
+                    ),
                     borderaxespad=0,
                     fontsize=legend_size,
                     ncol=legend_ncol,
