@@ -58,6 +58,19 @@ def safe_label(x: object) -> str:
     return str(x).translate(TRANSLATION_TABLE)
 
 
+def get_variable_name(
+    var: str,
+    name_type: Literal["short", "long"] = "long",
+) -> str:
+    if name_type == "short":
+        return var
+
+    if name_type == "long":
+        return VARIABLE_NAMES.get(var, var)
+
+    raise ValueError(f"Unsupported variable name type: {name_type!r}")
+
+
 def is_skill_metric(metric: str) -> bool:
     return (
         metric.endswith("_skill_clim")
@@ -706,6 +719,7 @@ def plot_profile(
     profile_dim: str = "leadtime",
     profile_label: str,
     realization_dim: str = "realization",
+    metric_agg_mode: str | None = None,
 
     select_dim: str | None = "start_date",
     select_value: str | int | float | Sequence[str | int | float] = "all",
@@ -719,6 +733,7 @@ def plot_profile(
 
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     title_strftime: str = "%Y",
     title_suffix: str = "",
 
@@ -1525,24 +1540,25 @@ def plot_profile(
         metric,
     )
 
+    metric_agg_prefix = {
+        "timeseries_avg": "Average spatial",
+        "spatial_avg": "Average temporal",
+        "global": "Global",
+    }.get(metric_agg_mode)
+
     if improvement_unit == "improved_percentage":
         title_metric = f"{metric_name} improved samples"
         ylabel = "Improved samples [%]"
 
     elif improvement_unit == "%":
-        title_metric = (
-            f"{metric_name} improvement"
-        )
+        title_metric = f"Δ {metric_name} [%]"
 
         ylabel = (
             f"{metric_name} improvement [%]"
         )
 
     elif improvement_unit == "Δ":
-        title_metric = (
-            f"{metric_name} "
-            "improvement difference"
-        )
+        title_metric = f"Δ {metric_name}"
 
         ylabel = (
             f"{metric_name} "
@@ -1556,10 +1572,7 @@ def plot_profile(
         )
 
     elif improvement_unit == "normalized":
-        title_metric = (
-            f"{metric_name} "
-            "normalized improvement"
-        )
+        title_metric = f"Δ {metric_name} [norm.]"
 
         ylabel = title_metric
 
@@ -1585,6 +1598,12 @@ def plot_profile(
             if metric_unit
             else metric_name
         )
+
+    if metric_agg_prefix is not None:
+        if title_metric.startswith("Δ "):
+            title_metric = f"Δ {metric_agg_prefix} {title_metric[2:]}"
+        else:
+            title_metric = f"{metric_agg_prefix} {title_metric}"
 
     # ----------------------------------------------------------
     # Title
@@ -1625,7 +1644,7 @@ def plot_profile(
             )
 
         ax.set_title(
-            f"{VARIABLE_NAMES[var]} · "
+            f"{get_variable_name(var, variable_name_type)} · "
             f"{title_metric} · "
             f"{start_time}-{end_time}"
             f"{selection_label}"
@@ -1972,14 +1991,13 @@ def plot_timeseries(
     neural_spread: Literal["std", "minmax"] | None = None,
     neural_spread_alpha: float = 0.18,
     plot_neural_members: bool = False,
-    neural_member_alpha: float = 0.35,
-    neural_member_linewidth: float = 0.7,
 
     train_start: str | None = None,
     train_end: str | None = None,
     val_end: str | None = None,
     test_end: str | None = None,
 
+    # Extrema
     extrema_periods: Sequence[
         Literal["train", "val", "test", "full"]
     ] | None = None,
@@ -1989,9 +2007,24 @@ def plot_timeseries(
     extrema_print: bool = False,
     annotate_times: tuple[str, ...] | None = None,
 
+    # Linestyles
+    timeseries_linewidth: float = 1.4,
+
+    timeseries_mean_linewidth: float = 1.5,
+    timeseries_mean_linestyle: str = "--",
+
+    physical_member_alpha: float = 0.25,
+    physical_member_linewidth: float = 0.6,
+    physical_member_linestyle: str = "-",
+
+    neural_member_alpha: float = 0.35,
+    neural_member_linewidth: float = 0.7,
+    neural_member_linestyle: str = "-",
+
     ylim: tuple[float, float] | None = None,
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     x_label: str | None = None,
     title_suffix: str = "",
     plot_legend: bool = True,
@@ -2380,7 +2413,7 @@ def plot_timeseries(
         line, = ax.plot(
             x,
             series.values,
-            linewidth=1.4,
+            linewidth=timeseries_linewidth,
             linestyle=linestyle,
             label=legend_label,
             color=color,
@@ -2405,6 +2438,7 @@ def plot_timeseries(
                     color=color,
                     alpha=neural_member_alpha,
                     linewidth=neural_member_linewidth,
+                    linestyle=neural_member_linestyle,
                     zorder=2,
                 )
 
@@ -2449,8 +2483,8 @@ def plot_timeseries(
 
                 ax.axhline(
                     mean_value,
-                    linewidth=1.5,
-                    linestyle="--",
+                    linewidth=timeseries_mean_linewidth,
+                    linestyle=timeseries_mean_linestyle,
                     color=color,
                     alpha=0.8,
                 )
@@ -2679,8 +2713,9 @@ def plot_timeseries(
                     member_series.isel(
                         {realization_dim: i}
                     ).values,
-                    linewidth=0.6,
-                    alpha=0.25,
+                    linewidth=physical_member_linewidth,
+                    linestyle=physical_member_linestyle,
+                    alpha=physical_member_alpha,
                     color=color,
                 )
 
@@ -2803,7 +2838,7 @@ def plot_timeseries(
             )
 
         ax.set_title(
-            f"{VARIABLE_NAMES[var]} · "
+            f"{get_variable_name(var, variable_name_type)} · "
             f"{title_metric} · "
             f"{start_time}-{end_time}"
             f"{lead_label_str}"
@@ -2947,6 +2982,7 @@ def plot_map(
     regions: Sequence[dict] | None = None,
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     title_strftime: str = "%Y",
     significance: xr.DataArray | None = None,
     significance_stride: int = 3,
@@ -3404,7 +3440,7 @@ def plot_map(
     }[plot_kind]
 
     title = (
-        f"{VARIABLE_NAMES[var]} · {model} · {plot_kind_label} · "
+        f"{get_variable_name(var, variable_name_type)} · {model} · {plot_kind_label} · "
         f"{start_time}-{end_time} · {period_dim}={start_period}\n"
         f"leadtime={label_lt} {leadtime_units} · {summary}"
     )
@@ -3497,6 +3533,7 @@ def plot_rank_histogram(
     rank_dim: str = "rank",
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     title_size: float | None = None,
     label_size: float | None = None,
     tick_size: float | None = None,
@@ -3534,7 +3571,7 @@ def plot_rank_histogram(
     end_time = datetime.strptime(time_range[1], "%Y-%m-%d").strftime("%Y")
     if plot_title:
         ax.set_title(
-            f"{VARIABLE_NAMES[var]} · {METRIC_NAMES[metric]} · "
+            f"{get_variable_name(var, variable_name_type)} · {METRIC_NAMES[metric]} · "
             f"{start_time}-{end_time} · start month={start_period}",
             fontsize=title_size,
         )
@@ -3880,6 +3917,7 @@ def plot_field_map(
     regions: Sequence[dict] | None = None,
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     title_size: float | None = None,
     label_size: float | None = None,
     tick_size: float | None = None,
@@ -4018,9 +4056,9 @@ def plot_field_map(
 
     if plot_labels:
         cb.set_label(
-            f"{VARIABLE_NAMES.get(var, var.upper())} ({plot_unit})"
+            f"{get_variable_name(var, variable_name_type)} ({plot_unit})"
             if plot_unit
-            else VARIABLE_NAMES.get(var, var.upper()),
+            else get_variable_name(var, variable_name_type),
             fontsize=label_size,
         )
 
@@ -4083,6 +4121,7 @@ def plot_field_timeseries(
 
     plot_title: bool = True,
     plot_labels: bool = True,
+    variable_name_type: Literal["short", "long"] = "long",
     title_size: float | None = None,
     label_size: float | None = None,
     tick_size: float | None = None,
@@ -4105,9 +4144,9 @@ def plot_field_timeseries(
     plot_unit, scale = get_plot_unit_and_scale(first, var)
 
     ylabel = (
-        f"{VARIABLE_NAMES.get(var, var.upper())} ({plot_unit})"
+        f"{get_variable_name(var, variable_name_type)} ({plot_unit})"
         if plot_unit
-        else VARIABLE_NAMES.get(var, var.upper())
+        else get_variable_name(var, variable_name_type)
     )
 
     reduced = {
