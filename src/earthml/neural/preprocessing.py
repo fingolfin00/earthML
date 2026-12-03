@@ -651,6 +651,7 @@ def make_leadtime_datasets(
         analysis_ds_path=s.input_an,
         leadtime=leadtime,
         leadtime_unit=LeadtimeUnit(s.leadtime_unit),
+        lead_period_offset=s.lead_period_offset,
         train_start=s.train_start,
         train_end=(
             s.train_end if explicit_split else s.val_end
@@ -696,6 +697,7 @@ def extract_period_from_ds(
     leadtime_unit: LeadtimeUnit,
     interpolate_analysis: bool = True,
     materialize: bool = False,
+    lead_period_offset: int = 0,
 ) -> tuple[xr.Dataset, xr.Dataset]:
     time_dim = fc_ds.earthml.guessed_dims.time
     leadtime_dim = fc_ds.earthml.guessed_dims.leadtime
@@ -709,7 +711,7 @@ def extract_period_from_ds(
     # Select valid times
     valid_times = compute_valid_times(
         fc_ds[time_dim].values,
-        leadtime_value=leadtime,
+        leadtime_value=leadtime + lead_period_offset,
         leadtime_unit=leadtime_unit,
     )
 
@@ -798,6 +800,7 @@ def make_leadtime_pair(
     input_realization_avg: bool = False,
     interpolate_analysis: bool = True,
     materialize: bool = False,
+    lead_period_offset: int = 0,
 ) -> tuple[xr.Dataset, xr.Dataset]:
     if input_realization_avg and ensemble_encoding:
         raise ValueError(
@@ -895,6 +898,7 @@ def make_leadtime_pair(
         end=end,
         leadtime=leadtime,
         leadtime_unit=leadtime_unit,
+        lead_period_offset=lead_period_offset,
         interpolate_analysis=interpolate_analysis,
         materialize=materialize,
     )
@@ -1046,6 +1050,7 @@ def make_train_test_datasets_for_leadtime(
     separate_training_by_init_period: ClimPeriod | None = None,
     defer_dataset_creation: bool = False,
     compute_climatologies: bool = False,
+    lead_period_offset: int = 0,
 ) -> LeadtimeDatasets:
     logger = get_logger()
     source_initialization_times: dict[str, np.ndarray] = {}
@@ -1123,6 +1128,7 @@ def make_train_test_datasets_for_leadtime(
             end=train_end,
             leadtime=leadtime,
             leadtime_unit=leadtime_unit,
+            lead_period_offset=lead_period_offset,
             interpolate_analysis=interpolate_analysis,
         )
 
@@ -1141,6 +1147,7 @@ def make_train_test_datasets_for_leadtime(
         an_ds=an_ds,
         leadtime=leadtime,
         leadtime_unit=leadtime_unit,
+        lead_period_offset=lead_period_offset,
         start=train_start,
         end=train_end,
         fc_clim=fc_clim,
@@ -1176,6 +1183,7 @@ def make_train_test_datasets_for_leadtime(
             an_ds=an_ds,
             leadtime=leadtime,
             leadtime_unit=leadtime_unit,
+            lead_period_offset=lead_period_offset,
             start=val_start,
             end=val_end,
             fc_clim=fc_clim,
@@ -1221,6 +1229,7 @@ def make_train_test_datasets_for_leadtime(
         an_ds=an_ds,
         leadtime=leadtime,
         leadtime_unit=leadtime_unit,
+        lead_period_offset=lead_period_offset,
         start=test_start,
         end=test_end,
         fc_clim=fc_clim,
