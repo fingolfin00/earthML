@@ -28,35 +28,34 @@ class EarthMLGuess:
         fallback_names: Sequence[str] | None = None,
     ) -> str | None:
         # Try cf_xarray key directly
-        try:
-            if name_type == 'dim':
-                return ds.cf.indexes[cf_name].name
-            elif name_type == 'coord':
-                return ds.cf.coords[cf_name].name
-            else:
-                return ds.cf.data_vars[cf_name].name
-        except (KeyError, AttributeError, ValueError):
-            # cf_xarray can fail either because the mapping is missing or because
-            # multiple coords satisfy the same CF role (for example `time`,
-            # `valid_time`, and `source_time` coexisting in Earthkit datasets).
-            pass
-        # Try explicit fallback dimension names
-        fallback_names = (list(fallback_names) if fallback_names is not None else []) + [cf_name]
+        with cf_xarray.set_options(warn_on_missing_variables=False):
+            try:
+                if name_type == "dim":
+                    return ds.cf.indexes[cf_name].name
+                elif name_type == "coord":
+                    return ds.cf.coords[cf_name].name
+                else:
+                    return ds.cf.data_vars[cf_name].name
+            except (KeyError, AttributeError, ValueError):
+                pass
+
+        # Get available names
+        if name_type == "dim":
+            name_ds = ds.dims
+        elif name_type == "coord":
+            name_ds = ds.coords
+        else:
+            if isinstance(ds, xr.DataArray):
+                return None
+            name_ds = ds.data_vars
+
+        # Try explicit fallback names
+        fallback_names = list(fallback_names or []) + [cf_name]
+
         for name in fallback_names:
-            # print(name_type, "Fallback:", name)
-            # print(ds.coords.keys())
-            # print(ds.data_vars.keys())
-            if name_type == 'dim':
-                name_ds = ds.dims
-            elif name_type == 'coord':
-                name_ds = ds.coords
-            else:
-                name_ds = ds.data_vars
-            # print(name_ds)
             if name in name_ds:
-                # print(name_type, "return", name)
                 return name
-        # Nothing found
+
         return None
 
 
