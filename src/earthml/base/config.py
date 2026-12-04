@@ -1,8 +1,26 @@
 from typing import Any
-from collections.abc import Sequence
 from pathlib import Path
 
 from .settings import Settings
+
+
+def _matches_filter(actual: Any, expected: Any) -> bool:
+    if expected is None:
+        return True
+
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and _matches_filter(actual[key], value)
+            for key, value in expected.items()
+        )
+
+    if isinstance(expected, (set, frozenset)):
+        return actual in expected
+
+    if isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
+        return tuple(actual) == tuple(expected)
+
+    return actual == expected
 
 
 def get_experiment_configs(
@@ -13,7 +31,7 @@ def get_experiment_configs(
     if unknown:
         raise ValueError(f"Unknown Settings fields: {unknown}")
 
-    config_paths = sorted(list(Path(experiments_root).rglob("config.json")))
+    config_paths = sorted(Path(experiments_root).rglob("config.json"))
 
     matching_settings: list[Settings] = []
 
@@ -24,21 +42,10 @@ def get_experiment_configs(
             exp_root_dir=config_path.parent.parent,
         )
 
-        for name, expected in filters.items():
-            if expected is None:
-                continue
-
-            actual = getattr(s, name)
-
-            if isinstance(expected, (set, frozenset)):
-                if actual not in expected:
-                    break
-            elif isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
-                if tuple(actual) != tuple(expected):
-                    break
-            elif actual != expected:
-                break
-        else:
+        if all(
+            _matches_filter(getattr(s, name), expected)
+            for name, expected in filters.items()
+        ):
             matching_settings.append(s)
 
     return matching_settings
