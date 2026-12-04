@@ -2003,6 +2003,8 @@ def plot_timeseries(
     ] | None = None,
     extrema_n_min: int = 0,
     extrema_n_max: int = 0,
+    extrema_min_ranks: Sequence[int] | None = None,
+    extrema_max_ranks: Sequence[int] | None = None,
     extrema_annotate: bool = True,
     extrema_print: bool = False,
     annotate_times: tuple[str, ...] | None = None,
@@ -2527,6 +2529,20 @@ def plot_timeseries(
                         )
 
                     if not extrema_annotate:
+                        continue
+
+                    if (
+                        kind == "min"
+                        and extrema_min_ranks is not None
+                        and rank not in extrema_min_ranks
+                    ):
+                        continue
+
+                    if (
+                        kind == "max"
+                        and extrema_max_ranks is not None
+                        and rank not in extrema_max_ranks
+                    ):
                         continue
 
                     ax.scatter(
