@@ -202,9 +202,10 @@ METRIC_IMPROVEMENT_UNITS: dict[
 ] = {
     # -------------------------------------------------------------
     # Bias
+    # Percentage enabled, but can become unstable if bias baseline is near zero
     # -------------------------------------------------------------
-    "bias": ("Δ", "normalized"),
-    "bias_anom": ("Δ", "normalized"),
+    "bias": ("%", "Δ", "normalized"),
+    "bias_anom": ("%", "Δ", "normalized"),
 
     # -------------------------------------------------------------
     # Deterministic errors
