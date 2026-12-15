@@ -101,6 +101,9 @@ def get_improvement_unit_from_model(
     if not is_skill_model(model):
         return None
 
+    if model.endswith("_improved_percentage"):
+        return "improved_percentage"
+
     if model.endswith("_percentage"):
         return "%"
 
@@ -109,9 +112,6 @@ def get_improvement_unit_from_model(
 
     if model.endswith("_normalized"):
         return "normalized"
-
-    if model.endswith("_improved_percentage"):
-        return "improved_percentage"
 
     raise ValueError(
         f"Cannot determine improvement representation from model {model!r}."
@@ -1812,6 +1812,19 @@ def plot_profile(
     ax_difference = None
 
     if difference_da is not None:
+        difference_unit = get_improvement_unit_from_model(
+            str(difference_da.name)
+        ) or "Δ"
+
+        difference_scale = (
+            scale if difference_unit == "Δ" else 1.0
+        )
+
+        difference_unit_label = (
+            "norm." if difference_unit == "normalized"
+            else difference_unit
+        )
+
         ax_difference = ax.twinx()
 
         for value in select_values:
@@ -1839,7 +1852,7 @@ def plot_profile(
             with ProgressBar():
                 difference = (
                     difference.reset_coords(drop=True).compute()
-                    / scale
+                    / difference_scale
                 )
 
             x, _ = _get_profile_x(difference)
@@ -1850,12 +1863,18 @@ def plot_profile(
                 color=difference_color,
                 linestyle=difference_linestyle,
                 linewidth=difference_linewidth,
-                label="MLFC vs FC [Δ]",
+                label=f"MLFC vs FC [{difference_unit_label}]",
             )
 
         if plot_labels:
+            difference_ylabel = (
+                f"Δ {ylabel}"
+                if difference_unit == "Δ"
+                else f"Δ {metric_name} [{difference_unit_label}]"
+            )
+
             ax_difference.set_ylabel(
-                f"Δ {ylabel}",
+                difference_ylabel,
                 fontsize=label_size,
                 color=difference_color,
             )
