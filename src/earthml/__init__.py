@@ -165,6 +165,11 @@ if TYPE_CHECKING:
         logging_scope,
     )
 
+    from .profiling import (
+        ProfilingMode,
+        TrainingProfiler,
+    )
+
 
 __version__ = _version("earthml")
 
@@ -320,6 +325,10 @@ __all__ = [
     "get_execution_id",
     "link_job_log",
     "logging_scope",
+
+    # Profiling
+    "ProfilingMode",
+    "TrainingProfiler",
 ]
 
 
@@ -473,6 +482,10 @@ _EXPORTS = {
     "get_execution_id": (".logging", "get_execution_id"),
     "link_job_log": (".logging", "link_job_log"),
     "logging_scope": (".logging", "logging_scope"),
+
+    # Profiling
+    "ProfilingMode": (".profiling", "ProfilingMode"),
+    "TrainingProfiler": (".profiling", "TrainingProfiler"),
 }
 
 
