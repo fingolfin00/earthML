@@ -1,5 +1,6 @@
 from typing import Literal, get_args
 from dataclasses import dataclass, field, fields, asdict
+from copy import deepcopy
 
 from pathlib import Path
 import hashlib, json
@@ -26,7 +27,6 @@ CONFIG_COMPARE_IGNORE = {
     "exp_root_dir",
     "plot_root_dir",
     "profiling_root_dir",
-    "torch_workers",
 }
 
 
@@ -42,6 +42,7 @@ class Settings:
 
     extra_suffix_folder: str = ""
 
+    interpolate_analysis: bool = True
     lead_period_offset: int = -1
 
     var_file_fc: str = "mslp"
@@ -147,7 +148,6 @@ class Settings:
     accumulate_grad_batches: int = 2
     early_stopping_patience: int = 10
 
-    torch_workers: int = 8
     trainer_precision: TrainerPrecision = "16-mixed"
 
     @property
@@ -336,10 +336,7 @@ class Settings:
 
     @property
     def config_hash(self) -> str:
-        config = asdict(self)
-        for key in CONFIG_COMPARE_IGNORE:
-            config.pop(key, None)
-        payload = json.dumps(config, sort_keys=True, default=str)
+        payload = self.comparison_key(ignore=CONFIG_COMPARE_IGNORE)
         return hashlib.sha1(payload.encode()).hexdigest()[:6]
 
     @property
@@ -505,7 +502,7 @@ class Settings:
             directory.mkdir(parents=True, exist_ok=True)
 
     def save_config(self) -> None:
-        config = asdict(self)
+        config = self.config_dict()
         config["config_hash"] = self.config_hash
         with open(self.config_path, "w") as f:
             json.dump(config, f, indent=4, sort_keys=True, default=str)
@@ -525,6 +522,9 @@ class Settings:
             config = json.load(f)
 
         config.pop("config_hash", None)
+        config.pop("torch_workers", None)  # Runtime setting, no longer scientific.
+        if "interpolate_analysis" not in config and "interpolate_analysis" not in overrides:
+            raise ValueError("Config must explicitly specify interpolate_analysis; migrate or regenerate it.")
 
         path_fields = {
             "root_dir",
@@ -562,27 +562,11 @@ class Settings:
 
 
     def equals(self, other: "Settings", *, ignore: set[str] | None = None) -> bool:
-        ignore = ignore or set()
-        unknown = ignore - self.field_names()
-        if unknown:
-            raise ValueError(f"Unknown fields: {unknown}")
-        a = asdict(self)
-        b = asdict(other)
-        for field_name in ignore:
-            a.pop(field_name, None)
-            b.pop(field_name, None)
-        return a == b
+        return self.comparison_key(ignore=ignore) == other.comparison_key(ignore=ignore)
 
 
     def comparison_key(self, *, ignore: set[str] | None = None) -> str:
-        ignore = ignore or set()
-        unknown = ignore - self.field_names()
-        if unknown:
-            raise ValueError(f"Unknown fields: {unknown}")
-        config = asdict(self)
-        for field_name in ignore:
-            config.pop(field_name, None)
-        return json.dumps(config, sort_keys=True, default=str)
+        return json.dumps(self.config_dict(ignore=ignore), sort_keys=True)
 
 
     def config_dict(
@@ -591,6 +575,10 @@ class Settings:
         ignore: set[str] | None = None,
     ) -> dict:
         ignore = ignore or set()
+
+        unknown = ignore - self.field_names()
+        if unknown:
+            raise ValueError(f"Unknown fields: {unknown}")
 
         config = asdict(self)
 
@@ -622,7 +610,7 @@ class Settings:
             old_value = previous.get(key)
             new_value = current.get(key)
 
-            if old_value != new_value:
+            if json.dumps(old_value, sort_keys=True) != json.dumps(new_value, sort_keys=True):
                 differences[key] = (
                     old_value,
                     new_value,
@@ -645,6 +633,11 @@ class Settings:
 
 
     def __post_init__(self) -> None:
+        # Frozen dataclasses are only shallowly immutable. Copy containers so
+        # callers and dataclasses.replace() do not share mutable configuration.
+        for name in ("leadtimes", "region", "loss_kwargs", "smaatunet_kwargs", "convnext_kwargs"):
+            object.__setattr__(self, name, deepcopy(getattr(self, name)))
+
         object.__setattr__(
             self,
             "leadtime_unit",
@@ -696,6 +689,7 @@ class Settings:
             "data_root_dir",
             "exp_root_dir",
             "plot_root_dir",
+            "profiling_root_dir",
             "orography_path",
         ):
             value = getattr(self, name)
@@ -1033,10 +1027,8 @@ class Settings:
             elif value <= 0:
                 raise ValueError(f"{name} must be positive.")
 
-        if isinstance(self.torch_workers, bool) or not isinstance(self.torch_workers, int):
-            raise TypeError("torch_workers must be an integer.")
-        if self.torch_workers < 0:
-            raise ValueError("torch_workers must be non-negative.")
+        if not isinstance(self.interpolate_analysis, bool):
+            raise TypeError("interpolate_analysis must be a bool.")
 
         for name in ("init_learning_rate", "weight_decay"):
             value = getattr(self, name)
