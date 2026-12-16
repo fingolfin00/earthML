@@ -160,6 +160,9 @@ if TYPE_CHECKING:
         get_logger,
         log_renderable,
         remove_file_handler,
+        get_execution_id,
+        link_job_log,
+        logging_scope,
     )
 
 
@@ -314,6 +317,9 @@ __all__ = [
     "get_logger",
     "log_renderable",
     "remove_file_handler",
+    "get_execution_id",
+    "link_job_log",
+    "logging_scope",
 ]
 
 
@@ -464,6 +470,9 @@ _EXPORTS = {
     "get_logger": (".logging", "get_logger"),
     "log_renderable": (".logging", "log_renderable"),
     "remove_file_handler": (".logging", "remove_file_handler"),
+    "get_execution_id": (".logging", "get_execution_id"),
+    "link_job_log": (".logging", "link_job_log"),
+    "logging_scope": (".logging", "logging_scope"),
 }
 
 
