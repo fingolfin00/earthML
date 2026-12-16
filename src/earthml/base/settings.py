@@ -25,6 +25,7 @@ CONFIG_COMPARE_IGNORE = {
     "data_root_dir",
     "exp_root_dir",
     "plot_root_dir",
+    "profiling_root_dir",
     "torch_workers",
 }
 
@@ -37,6 +38,7 @@ class Settings:
     data_root_dir: Path | None = None
     exp_root_dir: Path | None = None
     plot_root_dir: Path | None = None
+    profiling_root_dir: Path | None = None
 
     extra_suffix_folder: str = ""
 
@@ -190,6 +192,13 @@ class Settings:
             if self.plot_root_dir is None
             else self.plot_root_dir / self.output_name
         )
+
+    @property
+    def profiling_dir(self) -> Path:
+        if self.profiling_root_dir is None:
+            return self.exp_dir
+
+        return self.profiling_root_dir / self.output_name
 
     @property
     def config_path(self) -> Path:
@@ -522,6 +531,7 @@ class Settings:
             "data_root_dir",
             "exp_root_dir",
             "plot_root_dir",
+            "profiling_root_dir",
             "orography_path",
         }
 
