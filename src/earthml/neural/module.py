@@ -156,6 +156,7 @@ class EarthMLLightningModule(L.LightningModule):
 
         self.optimizer_lr = optimizer_lr
         self.weight_decay = weight_decay
+        self.channels_last = False
 
         # ------------------------------------------------------
         # Metric configuration
@@ -313,7 +314,14 @@ class EarthMLLightningModule(L.LightningModule):
             x, _, mask, months = batch
             y = x
 
-        pred = self(x).contiguous()
+        # Optimize network input memory format
+        model_input = (
+            x.to(memory_format=torch.channels_last)
+            if self.channels_last and x.ndim == 4
+            else x
+        )
+
+        pred = self(model_input).contiguous()
         y = y.contiguous()
         mask = mask.to(self.device)
 
