@@ -68,6 +68,7 @@ def consolidate_predictions(
     pred_records: list[PredictionRecord],
     output_suffix: str = "corrected",
 ) -> None:
+    """Combine one partition; caller must hold the exclusive configuration lease"""
     if not pred_records:
         return
 
@@ -309,6 +310,7 @@ def combine_predictions(
     prediction_paths: list[tuple[int | float, Path]],
     output_path: Path,
 ) -> None:
+    """Combine custom-window stores; caller coordinates access to output_path"""
     datasets = []
 
     try:

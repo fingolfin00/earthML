@@ -20,6 +20,7 @@ from ..neural import (
 )
 from ..logging import get_logger
 from .execution import resolve_accelerator_and_device
+from .artifacts import ExperimentArtifacts
 from .orchestration import experiment_specs, experiment_members
 
 
@@ -30,10 +31,12 @@ def run_experiments(
     process: Callable[..., None],
     compute_climatologies: bool = False,
 ) -> None:
-    """Prepare datasets once per leadtime and dispatch pending subexperiments.
+    """
+    Prepare datasets once per leadtime and dispatch pending subexperiments.
 
     Training and inference supply their own completion checks and processing.
-    No training, prediction or combined-store writes happen in this function.
+    Caller must hold a shared configuration lease. Each callback runs under
+    the exclusive lock for that model; completion is checked again there.
     """
     logger = get_logger()
     accelerator, device = resolve_accelerator_and_device()
@@ -259,22 +262,44 @@ def run_experiments(
 
                 try:
                     for member in members:
-                        process(
-                            s=s,
-                            exp_name=exp_name,
-                            region_name=regional_name,
-                            exp_ratio=(exp_number, total_exps),
-                            train_dataset=train_dataset,
-                            val_dataset=val_dataset,
-                            test_dataset=test_dataset,
-                            x_clim=x_clim,
-                            y_clim=y_clim,
-                            source_initialization_times=dataset_d["source_initialization_times"],
-                            device=device,
-                            accelerator=accelerator,
-                            leadtime=lt,
-                            member=member,
-                        )
+                        artifacts = ExperimentArtifacts(s, exp_name, member)
+                        logger.debug("Acquiring task lock: %s", artifacts.lock_path)
+                        with artifacts.lock():
+                            logger.debug("Acquired task lock: %s", artifacts.lock_path)
+                            # A different process may have completed this task
+                            # while we were preparing the leadtime datasets.
+                            if is_complete(exp_name, member):
+                                logger.print(
+                                    f"[green]Skipping {exp_name}{artifacts.suffix}: "
+                                    "completed by another execution.[/green]"
+                                )
+                                continue
+                            try:
+                                process(
+                                    s=s,
+                                    exp_name=exp_name,
+                                    region_name=regional_name,
+                                    exp_ratio=(exp_number, total_exps),
+                                    train_dataset=train_dataset,
+                                    val_dataset=val_dataset,
+                                    test_dataset=test_dataset,
+                                    x_clim=x_clim,
+                                    y_clim=y_clim,
+                                    source_initialization_times=dataset_d["source_initialization_times"],
+                                    device=device,
+                                    accelerator=accelerator,
+                                    leadtime=lt,
+                                    member=member,
+                                )
+                            finally:
+                                # Reusing a dataset across members must not carry
+                                # over the preceding model's transformations.
+                                for dataset in (train_dataset, val_dataset, test_dataset):
+                                    if dataset is not None:
+                                        dataset.transform_x = None
+                                        dataset.transform_y = None
+                                        dataset.sample_target_mean = s.sample_target_mean
+                                        dataset.sample_target_std = s.sample_target_std
                 finally:
                     for dataset in (train_dataset, val_dataset, test_dataset):
                         if dataset is not None:

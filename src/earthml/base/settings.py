@@ -12,6 +12,8 @@ from lightning.fabric.plugins.precision.precision import (
     _PRECISION_INPUT as TrainerPrecision, # private define, may change in the future
 )
 
+from .persistence import atomic_write_text
+
 from .definitions import (
     LeadtimeUnit,
     ClimPeriod,
@@ -504,8 +506,10 @@ class Settings:
     def save_config(self) -> None:
         config = self.config_dict()
         config["config_hash"] = self.config_hash
-        with open(self.config_path, "w") as f:
-            json.dump(config, f, indent=4, sort_keys=True, default=str)
+        atomic_write_text(
+            self.config_path,
+            json.dumps(config, indent=4, sort_keys=True, default=str) + "\n",
+        )
 
     def _find_dataset(self, model: str, var: str) -> Path:
         base = self.input_dir / f"{model}_{var}"

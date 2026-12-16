@@ -17,7 +17,7 @@ from lightning.pytorch.callbacks import (
 )
 from lightning.pytorch.loggers import TensorBoardLogger
 
-from ..base import Settings
+from ..base import Settings, atomic_write_text
 from ..misc import Table
 from ..neural import (
     XarrayDataset,
@@ -41,6 +41,7 @@ from .execution import (
     configure_runtime,
 )
 from .runner import run_experiments
+from .concurrency import configuration_scope
 from .artifacts import (
     ExperimentArtifacts,
     consolidation_marker,
@@ -62,8 +63,10 @@ def train(
     if execution.dry_run:
         logger.info("Dry run: %s; execution=%s", s.exp_dir, asdict(execution))
         differences = s.check_existing_config()
-        if differences and not execution.force_retrain:
+
+        if differences:
             raise RuntimeError(f"Experiment configuration has changed: {differences}")
+
         return
 
     configure_runtime(execution)
@@ -72,6 +75,7 @@ def train(
         logger,
         s.exp_dir / "logs",
         name="experiment",
+        cumulative=False,
         capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
@@ -94,46 +98,17 @@ def train(
 
         logger.info("Execution settings: %s", asdict(execution))
 
-        s.make_dirs()
-
-        config_differences = s.check_existing_config()
-
-        if config_differences:
-            logger.print(
-                "[yellow]Existing experiment configuration differs "
-                "from the current configuration:[/yellow]"
+        with configuration_scope(s, initialize=True):
+            run_experiments(
+                s,
+                is_complete=lambda name, member: (
+                    not execution.force_retrain and training_is_complete(s, name, member)
+                ),
+                process=partial(
+                    _core_train,
+                    execution=execution,
+                ),
             )
-
-            for name, (old_value, new_value) in config_differences.items():
-                logger.print(
-                    f"  {name}: "
-                    f"[red]{old_value!r}[/red] -> "
-                    f"[green]{new_value!r}[/green]"
-                )
-
-            if not execution.force_retrain:
-                raise RuntimeError(
-                    "Experiment configuration has changed. "
-                    "Set execution.force_retrain=True to replace the existing experiment."
-                )
-
-            logger.print(
-                "[yellow]force_retrain=True: accepting the new "
-                "configuration and retraining the experiment.[/yellow]"
-            )
-
-        s.save_config()
-
-        run_experiments(
-            s,
-            is_complete=lambda name, member: (
-                not execution.force_retrain and training_is_complete(s, name, member)
-            ),
-            process=partial(
-                _core_train,
-                execution=execution,
-            ),
-        )
 
 
 def _core_train(
@@ -548,7 +523,9 @@ def _core_train(
             for path in artifacts.training_artifacts:
                 if not path.is_file():
                     raise FileNotFoundError(f"Missing training artifact: {path}")
-            training_complete_file.touch()
+
+            atomic_write_text(training_complete_file, "")
+
             logger.print(f"[green]Training completed successfully: {exp_name}{suffix}[/green]")
             success = True
 

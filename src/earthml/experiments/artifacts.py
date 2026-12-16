@@ -2,7 +2,7 @@ from typing import Literal
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..base import Settings
+from ..base import Settings, file_lock
 from ..neural import NeuralMember, neural_member_suffix
 
 
@@ -53,6 +53,14 @@ class ExperimentArtifacts:
         s = self.settings
         path = s.profiling_dir / self.exp_name
         return path / "profiling" if s.profiling_root_dir is None else path
+
+    @property
+    def lock_path(self) -> Path:
+        # Training and inference of the same model use exactly this lock.
+        return self.exp_dir / ".locks" / f"task{self.suffix}.lock"
+
+    def lock(self, *, timeout: float | None = None):
+        return file_lock(self.lock_path, timeout=timeout)
 
     @property
     def training_marker(self) -> Path:

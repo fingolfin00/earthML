@@ -10,7 +10,12 @@ from torch.utils.data import DataLoader
 import lightning as L
 import xarray as xr
 
-from ..base import Settings, safe_chunk_spec, save_zarr
+from ..base import (
+    Settings,
+    safe_chunk_spec,
+    save_zarr,
+    atomic_write_text,
+)
 from ..misc import Table
 from ..neural import (
     NeuralMember,
@@ -46,6 +51,7 @@ from .execution import (
     configure_runtime,
 )
 from .runner import run_experiments
+from .concurrency import configuration_scope
 from .artifacts import (
     ExperimentArtifacts,
     training_is_complete,
@@ -411,6 +417,12 @@ def _core_inference(
     ):
         logger.print(f"Inference {exp_ratio[0]}/{exp_ratio[1]}: {exp_name}{suffix}")
 
+        # The runner holds the task lock. Revalidate after acquiring it
+        if not artifacts.training_is_complete():
+            raise RuntimeError(f"Training is incomplete: {exp_name}{suffix}")
+        if not artifacts.checkpoint(options.weights).is_file():
+            raise FileNotFoundError(artifacts.checkpoint(options.weights))
+
         # Never leave an old success marker behind on a failed overwrite
         marker.unlink(missing_ok=True)
         consolidation_marker(s).unlink(missing_ok=True)
@@ -505,7 +517,7 @@ def _core_inference(
             if signature != _standard_signature(s, exp_name, member, options):
                 raise RuntimeError("Training artifacts changed during inference")
 
-            marker.write_text(signature)
+            atomic_write_text(marker, signature)
             if not standard_inference_complete(s, exp_name, member, options):
                 marker.unlink(missing_ok=True)
                 raise RuntimeError(f"Incomplete prediction outputs: {exp_name}{suffix}")
@@ -537,30 +549,30 @@ def infer_standard_setting(
         logger,
         s.exp_dir / "logs",
         name="inference",
+        cumulative=False,
         capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         logger.info("Inference settings: %s", asdict(options))
-        # Preflight the whole configuration before preparing data or overwriting outputs
-        for spec in experiment_specs(s):
-            for member in experiment_members(s):
-                if not training_is_complete(s, spec.name, member):
-                    raise RuntimeError(f"Training is incomplete: {s.exp_dir / spec.name}{neural_member_suffix(member)}")
+        with configuration_scope(s):
+            # Preflight the whole configuration before preparing data or overwriting outputs
+            for spec in experiment_specs(s):
+                for member in experiment_members(s):
+                    if not training_is_complete(s, spec.name, member):
+                        raise RuntimeError(f"Training is incomplete: {s.exp_dir / spec.name}{neural_member_suffix(member)}")
 
-                checkpoint = standard_checkpoint(s, spec.name, member, options)
-                if not checkpoint.is_file():
-                    raise FileNotFoundError(checkpoint)
+                    checkpoint = standard_checkpoint(s, spec.name, member, options)
+                    if not checkpoint.is_file():
+                        raise FileNotFoundError(checkpoint)
 
-        consolidation_marker(s).unlink(missing_ok=True)
-        run_experiments(
-            s,
-            is_complete=lambda name, member: (
-                not options.force_inference and standard_inference_complete(s, name, member, options)
-            ),
-            process=partial(_core_inference, options=options),
-            compute_climatologies=options.save_normalized_fields,
-        )
-
+            run_experiments(
+                s,
+                is_complete=lambda name, member: (
+                    not options.force_inference and standard_inference_complete(s, name, member, options)
+                ),
+                process=partial(_core_inference, options=options),
+                compute_climatologies=options.save_normalized_fields,
+            )
         if consolidate:
             consolidate_setting(s, options=options)
 
@@ -574,37 +586,38 @@ def consolidate_setting(
     logger = get_logger()
     with logging_scope(
         logger, s.exp_dir / "logs", name="consolidation",
-        capture_streams=True, external_loggers=LOG_EXTERNAL_LOGGERS,
+        cumulative=False, capture_streams=True, external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
-        consolidation_marker(s).unlink(missing_ok=True)
-        for spec in experiment_specs(s):
-            for member in experiment_members(s):
-                if not standard_inference_complete(s, spec.name, member, options):
-                    raise RuntimeError(f"Inference incomplete: {spec.name}{neural_member_suffix(member)}")
+        with configuration_scope(s, exclusive=True):
+            consolidation_marker(s).unlink(missing_ok=True)
+            for spec in experiment_specs(s):
+                for member in experiment_members(s):
+                    if not standard_inference_complete(s, spec.name, member, options):
+                        raise RuntimeError(f"Inference incomplete: {spec.name}{neural_member_suffix(member)}")
 
-        for partition, records in prediction_records(s).items():
-            if not records:
-                continue
-
-            consolidate_predictions(
-                s=s,
-                data_type=partition,
-                pred_records=records,
-            )
-
-            if options.save_normalized_fields:
-                normalized = [
-                    (lt, period, region, member, normalized_prediction_store(path))
-                    for lt, period, region, member, path in records
-                ]
+            for partition, records in prediction_records(s).items():
+                if not records:
+                    continue
 
                 consolidate_predictions(
                     s=s,
                     data_type=partition,
-                    pred_records=normalized,
-                    output_suffix="normalized",
+                    pred_records=records,
                 )
 
-        consolidation_marker(s).touch()
+                if options.save_normalized_fields:
+                    normalized = [
+                        (lt, period, region, member, normalized_prediction_store(path))
+                        for lt, period, region, member, path in records
+                    ]
 
-        logger.print(f"[green]Consolidation completed: {s.output_name}[/green]")
+                    consolidate_predictions(
+                        s=s,
+                        data_type=partition,
+                        pred_records=normalized,
+                        output_suffix="normalized",
+                    )
+
+            atomic_write_text(consolidation_marker(s), "")
+
+            logger.print(f"[green]Consolidation completed: {s.output_name}[/green]")

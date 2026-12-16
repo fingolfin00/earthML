@@ -69,6 +69,11 @@ from .fields import (
     get_physical_anomaly_fields,
 )
 
+from .persistence import (
+    file_lock,
+    atomic_write_text,
+)
+
 __all__ = [
     # dataclasses
     "Region",
@@ -129,4 +134,7 @@ __all__ = [
     "get_physical_fields",
     "get_physical_climatological_baseline",
     "get_physical_anomaly_fields",
+    # persistence
+    "file_lock",
+    "atomic_write_text",
 ]
