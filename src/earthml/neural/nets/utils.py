@@ -99,26 +99,48 @@ class GeoPadConv2d(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Longitude padding: left and right.
-        if self.longitude_padding == "zero":
+        # No padding required (e.g. 1x1 convolution)
+        if not any((
+            self.pad_left,
+            self.pad_right,
+            self.pad_top,
+            self.pad_bottom,
+        )):
+            return self.conv(x)
+
+        # Same boundary condition along both spatial dimensions
+        if self.longitude_padding == "replicate":
             x = F.pad(
                 x,
-                (self.pad_left, self.pad_right, 0, 0),
-                mode="constant",
-                value=0.0,
-            )
-        else:
-            x = F.pad(
-                x,
-                (self.pad_left, self.pad_right, 0, 0),
-                mode=self.longitude_padding,
+                (
+                    self.pad_left,
+                    self.pad_right,
+                    self.pad_top,
+                    self.pad_bottom,
+                ),
+                mode="replicate",
             )
 
-        # Latitude padding: top and bottom are never periodic.
-        x = F.pad(
-            x,
-            (0, 0, self.pad_top, self.pad_bottom),
-            mode="replicate",
-        )
+        # Different boundary conditions require separate padding
+        else:
+            if self.longitude_padding == "zero":
+                x = F.pad(
+                    x,
+                    (self.pad_left, self.pad_right, 0, 0),
+                    mode="constant",
+                    value=0.0,
+                )
+            else:
+                x = F.pad(
+                    x,
+                    (self.pad_left, self.pad_right, 0, 0),
+                    mode=self.longitude_padding,
+                )
+
+            x = F.pad(
+                x,
+                (0, 0, self.pad_top, self.pad_bottom),
+                mode="replicate",
+            )
 
         return self.conv(x)
