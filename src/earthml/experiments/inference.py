@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 
 import gc
+import shutil
 
 import torch
 from torch.utils.data import DataLoader
@@ -336,9 +337,11 @@ def test_predictions(
 
 
 def load_normalizers(
-    s: Settings, exp_name: str, member: NeuralMember | None,
+    s: Settings,
+    exp_name: str,
+    member: NeuralMember | None,
 ) -> tuple[Normalize, Normalize]:
-    """Load exactly the fitted training statistics; never refit in inference."""
+    """Load exactly the fitted training statistics; never refit in inference"""
     artifacts = ExperimentArtifacts(s, exp_name, member)
     return (
         Normalize.load(artifacts.normalize_input),
@@ -346,11 +349,21 @@ def load_normalizers(
     )
 
 
-def standard_checkpoint(s: Settings, exp_name: str, member: NeuralMember | None, options: InferenceSettings) -> Path:
+def standard_checkpoint(
+    s: Settings,
+    exp_name: str,
+    member: NeuralMember | None,
+    options: InferenceSettings,
+) -> Path:
     return ExperimentArtifacts(s, exp_name, member).checkpoint(options.weights)
 
 
-def _standard_signature(s: Settings, exp_name: str, member: NeuralMember | None, options: InferenceSettings) -> str:
+def _standard_signature(
+    s: Settings,
+    exp_name: str,
+    member: NeuralMember | None,
+    options: InferenceSettings,
+) -> str:
     artifacts = ExperimentArtifacts(s, exp_name, member)
     paths = (
         artifacts.training_marker,
@@ -358,18 +371,27 @@ def _standard_signature(s: Settings, exp_name: str, member: NeuralMember | None,
         artifacts.normalize_input,
         artifacts.normalize_target,
     )
+
     return "\n".join(
-        [f"config={s.config_hash}", f"weights={options.weights}",
-         f"interpolate_analysis={s.interpolate_analysis}",
-         f"normalized={options.save_normalized_fields}",
-         f"deterministic={options.deterministic}",
-         f"cudnn_benchmark={options.cudnn_benchmark}",
-         f"channels_last={options.channels_last}"]
+        [
+            f"config={s.config_hash}",
+            f"weights={options.weights}",
+            f"interpolate_analysis={s.interpolate_analysis}",
+            f"normalized={options.save_normalized_fields}",
+            f"deterministic={options.deterministic}",
+            f"cudnn_benchmark={options.cudnn_benchmark}",
+            f"channels_last={options.channels_last}"
+        ]
         + [f"{path.name}:{path.stat().st_mtime_ns}:{path.stat().st_size}" for path in paths]
     ) + "\n"
 
 
-def standard_inference_complete(s: Settings, exp_name: str, member: NeuralMember | None, options: InferenceSettings) -> bool:
+def standard_inference_complete(
+    s: Settings,
+    exp_name: str,
+    member: NeuralMember | None,
+    options: InferenceSettings,
+) -> bool:
     marker = inference_marker(s, exp_name, member)
     if not marker.is_file() or not training_is_complete(s, exp_name, member):
         return False
@@ -378,13 +400,36 @@ def standard_inference_complete(s: Settings, exp_name: str, member: NeuralMember
             return False
     except FileNotFoundError:
         return False
+
     train_store, val_store, test_store = experiment_stores(s, exp_name, member)
     stores = [train_store, test_store]
+
     if s.split_strategy == "explicit":
         stores.append(val_store)
     if options.save_normalized_fields:
         stores += [normalized_prediction_store(path) for path in stores]
+    else:
+        # Detect obsolete stores
+        for path in (train_store, val_store, test_store):
+            normalized = normalized_prediction_store(path)
+            if normalized.exists() or normalized.is_symlink():
+                return False
+
     return all(path.is_dir() for path in stores)
+
+
+def _remove_normalized_store(path: Path) -> None:
+    """
+    Remove a known generated normalized store without following symlinks.
+
+    Caller must hold the task lock for per-task stores or the exclusive
+    configuration lease for combined stores.
+    """
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        # A regular file at a Zarr directory path is unexpected
+        shutil.rmtree(path)
 
 
 def _core_inference(
@@ -428,6 +473,10 @@ def _core_inference(
         # Never leave an old success marker behind on a failed overwrite
         marker.unlink(missing_ok=True)
         consolidation_marker(s).unlink(missing_ok=True)
+
+        if not options.save_normalized_fields:
+            for path in artifacts.prediction_stores:
+                _remove_normalized_store(normalized_prediction_store(path))
 
         signature = _standard_signature(s, exp_name, member, options)
         checkpoint = standard_checkpoint(s, exp_name, member, options)
@@ -564,24 +613,23 @@ def infer_standard_setting(
     ):
         logger.info("Inference settings: %s", asdict(options))
         with configuration_scope(s):
-            # Preflight selected tasks only; the runner rechecks under task locks.
-            for spec in specs:
-                for member in members:
-                    if task_keys is not None and (spec.name, member) not in task_keys:
-                        continue
-                    if not training_is_complete(s, spec.name, member):
-                        raise RuntimeError(f"Training is incomplete: {s.exp_dir / spec.name}{neural_member_suffix(member)}")
+            def is_complete(name: str, member: NeuralMember | None) -> bool:
+                if not training_is_complete(s, name, member):
+                    raise RuntimeError(f"Training is incomplete: {s.exp_dir / name}{neural_member_suffix(member)}")
 
-                    checkpoint = standard_checkpoint(s, spec.name, member, options)
-                    if not checkpoint.is_file():
-                        raise FileNotFoundError(checkpoint)
+                checkpoint = standard_checkpoint(s, name, member, options)
+                if not checkpoint.is_file():
+                    raise FileNotFoundError(checkpoint)
+
+                return (
+                    not options.force_inference
+                    and standard_inference_complete(s, name, member, options)
+                )
 
             run_experiments(
                 s,
                 task_keys=task_keys,
-                is_complete=lambda name, member: (
-                    not options.force_inference and standard_inference_complete(s, name, member, options)
-                ),
+                is_complete=is_complete,
                 process=partial(_core_inference, options=options),
                 compute_climatologies=options.save_normalized_fields,
             )
@@ -606,6 +654,11 @@ def consolidate_setting(
                 for member in experiment_members(s):
                     if not standard_inference_complete(s, spec.name, member, options):
                         raise RuntimeError(f"Inference incomplete: {spec.name}{neural_member_suffix(member)}")
+
+            # Only consolidation may modify combined stores
+            if not options.save_normalized_fields:
+                for partition in ("train", "val", "test"):
+                    _remove_normalized_store(s.output_dir / f"{partition}_normalized.zarr")
 
             for partition, records in prediction_records(s).items():
                 if not records:
