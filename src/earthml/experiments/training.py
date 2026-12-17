@@ -260,8 +260,18 @@ def _core_train(
 
             if execution.force_retrain:
                 logger.print(f"[yellow]Force retrain enabled for leadtime {leadtime}.[/yellow]")
-                weights_file.unlink(missing_ok=True)
+                # Remove the resume checkpoint first
                 last_checkpoint.unlink(missing_ok=True)
+
+            resume_checkpoint = (
+                str(last_checkpoint)
+                if last_checkpoint.exists()
+                else None
+            )
+            if resume_checkpoint is None:
+                weights_file.unlink(missing_ok=True)
+            else:
+                logger.print(f"[yellow]Resuming training from {resume_checkpoint}[/yellow]")
 
             # Calculate latitudes for loss, net and metrics
             lat_dim = train_dataset.target_ds.earthml.guessed_dims.latitude
@@ -326,24 +336,33 @@ def _core_train(
                     "Monthly normalization has not yet been migrated."
                 )
 
-            # Normalize
-            normalize_input = Normalize(
-                mean=s.normalization_input_mean,
-                std=s.normalization_input_std,
-            ).fit(
-                train_datamodule.train_dataset,
-                dim="x",
-                filepath=artifacts.normalize_input,
-            )
-
-            normalize_target = Normalize(
-                mean=s.normalization_target_mean,
-                std=s.normalization_target_std,
-            ).fit(
-                train_datamodule.train_dataset,
-                dim="y",
-                filepath=artifacts.normalize_target,
-            )
+            if resume_checkpoint is not None:
+                # A checkpoint must keep the fitted statistics it was trained with. Missing or corrupt statistics are not a fresh fit
+                for path in (artifacts.normalize_input, artifacts.normalize_target):
+                    if not path.is_file():
+                        raise FileNotFoundError(
+                            f"Cannot resume training: missing fitted normalizer {path}. "
+                            "Use force_retrain=True to start a fresh training run."
+                        )
+                normalize_input = Normalize.load(artifacts.normalize_input)
+                normalize_target = Normalize.load(artifacts.normalize_target)
+            else:
+                normalize_input = Normalize(
+                    mean=s.normalization_input_mean,
+                    std=s.normalization_input_std,
+                ).fit(
+                    train_datamodule.train_dataset,
+                    dim="x",
+                    filepath=artifacts.normalize_input,
+                )
+                normalize_target = Normalize(
+                    mean=s.normalization_target_mean,
+                    std=s.normalization_target_std,
+                ).fit(
+                    train_datamodule.train_dataset,
+                    dim="y",
+                    filepath=artifacts.normalize_target,
+                )
 
             # Source of dynamic target normalization statistics
             train_dataset.sample_target_mean = s.sample_target_mean
@@ -517,14 +536,6 @@ def _core_train(
                 benchmark=execution.cudnn_benchmark and not execution.deterministic,
                 # num_sanity_val_steps=0,
             )
-
-            resume_checkpoint = (
-                str(last_checkpoint)
-                if not execution.force_retrain and last_checkpoint.exists()
-                else None
-            )
-            if resume_checkpoint is not None:
-                logger.print(f"[yellow]Resuming training from {resume_checkpoint}[/yellow]")
 
             train_trainer.fit(
                 model,
