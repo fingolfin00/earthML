@@ -1,66 +1,113 @@
 # EarthML
 
-## Usage
+EarthML is a Python library for developing, training and evaluating machine learning models on Earth science datasets. So far, it has been used for weather and seasonal forecast bias correction experiments.
 
-## SSL / HTTPS access (HPC & enterprise environments)
+The library provides a modular framework integrating Xarray, PyTorch and Lightning, from geospatial data preprocessing to model training, inference and scientific evaluation.
 
-earthML does not modify SSL or certificate settings at runtime.
+EarthML does not provide an integrated data acquisition workflow. Users are expected to obtain and prepare their source datasets independently.
 
-On some HPC or enterprise systems, HTTPS endpoints are signed by CAs that are not included in the default system trust store. In these cases, Python libraries such as requests or earthkit may fail with:
+## Features
 
-```
-SSL: CERTIFICATE_VERIFY_FAILED
-```
+- Geospatial and temporal data preprocessing, regridding and climatology calculation.
+- Configurable neural network architectures, loss functions and normalization strategies.
+- Multivariable inputs and temporal, spatial, seasonal and ensemble encoding.
+- Independent training and inference workflows.
+- Experiment configuration, ablation studies and neural ensembles.
+- Parallel experiment execution with process-safe artifact management.
+- Checkpoint recovery and reproducible experiment configurations.
+- Training diagnostics, performance profiling, verification metrics and visualization utilities.
+- Support for CPU, NVIDIA CUDA and Apple Silicon MPS execution.
 
-Create a custom CA bundle that includes the missing issuer (e.g. HARICA / GEANT) and point Python to it:
+## Main dependencies
 
-```bash
-export REQUESTS_CA_BUNDLE=$HOME/certs/earthml-ca-bundle.pem
-export SSL_CERT_FILE=$HOME/certs/earthml-ca-bundle.pem
-```
+EarthML builds upon several open-source scientific Python libraries:
 
-Then run your experiment using the project virtual environment, e.g.:
+| Category | Libraries |
+|---|---|
+| Machine learning | PyTorch, Lightning, TorchMetrics, PyTorch Geometric, timm |
+| Scientific computing | NumPy, SciPy, Pandas |
+| Multidimensional data processing | Xarray, Dask, cf-xarray |
+| Geospatial processing and regridding | xESMF, ESMPy |
+| Earth science data formats | Zarr, netCDF4, h5netcdf, h5py, cfgrib, ecCodes |
+| Earth science data utilities | Earthkit Data |
+| Forecast verification and spectral analysis | xskillscore, xrft |
+| Visualization | Matplotlib, cmap |
+| Logging and training monitoring | Rich, TensorBoard |
+| Testing | pytest, pytest-cov |
 
-```bash
-.venv/bin/python launch_seasonal_ocean_exp.py
-```
+The complete list of declared dependencies and version requirements is maintained in [pyproject.toml](pyproject.toml).
 
-Example: building a custom CA bundle
-```bash
-cat /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-    $HOME/certs/harica_tls_rsa_root_ca_2021.pem \
-    > $HOME/certs/earthml-ca-bundle.pem
-```
+Platform-specific PyTorch dependencies are managed through `uv`, with separate package indexes for CUDA and macOS installations.
 
-(Ask your system administrator if you are unsure which CA certificate is required.)
+## Installation
 
-Why this is required
-
-Certificate trust is environment-specific on HPC systems.
-For safety and portability, earthml leaves SSL configuration to the user or job environment.
-
-### Sanity check
-
-```bash
-REQUESTS_CA_BUNDLE=$HOME/certs/earthml-ca-bundle.pem \
-SSL_CERT_FILE=$HOME/certs/earthml-ca-bundle.pem \
-.venv/bin/python - <<'EOF'
-import requests
-requests.get("https://object-store.os-api.cci2.ecmwf.int", timeout=10)
-print("SSL OK")
-EOF
-```
-
-### Obtaining the required CA certificate (ECMWF / CCI2)
-
-On ECMWF / CCI2 systems, the object store is currently signed by the
-**HARICA / GEANT** certificate chain.
-
-If the required root certificate is not present in your system trust store,
-you can extract it directly from the server using OpenSSL:
+EarthML requires Python 3.13 or later. Dependency management is handled through `uv`.
 
 ```bash
-openssl s_client -showcerts \
-  -connect object-store.os-api.cci2.ecmwf.int:443 \
-  -servername object-store.os-api.cci2.ecmwf.int </dev/null
+git clone https://github.com/fingolfin00/earthML.git
+cd earthML
+uv sync
 ```
+
+It is recommended to use a shared virtual environment outside the EarthML repository when working with external experiment scripts and notebooks:
+
+```bash
+UV_PROJECT_ENVIRONMENT=/path/to/.venv uv sync
+```
+
+## Architecture
+
+The library is organized into the following modules:
+
+| Module | Description |
+|---|---|
+| `base` | Scientific configurations, datasets and persistence |
+| `accessors` | Custom Xarray extensions for Earth science data |
+| `neural` | Neural networks, preprocessing, datasets and training components |
+| `experiments` | Experiment orchestration, training, inference and concurrency |
+| `metrics` | Forecast verification and statistical evaluation |
+| `plots` | Scientific visualization utilities |
+| `misc` | General-purpose utilities |
+| `logging` | Execution logging and diagnostics |
+| `profiling` | Training performance monitoring |
+
+Scientific configurations are separated from execution settings and task selection. Independent experiments can run sequentially or concurrently without modifying their scientific identity.
+
+The execution framework is scheduler-independent and supports local workstations and HPC environments. Job submission scripts are maintained separately. An example implementation for the CMCC Juno supercomputer using IBM Spectrum LSF is available in [lsf-scripts](https://github.com/fingolfin00/lsf-scripts).
+
+## Testing
+
+Run the regression test suite from the repository root:
+
+```bash
+uv run --group test pytest
+```
+
+When using a shared virtual environment:
+
+```bash
+EARTHML_VENV=/path/to/.venv ./scripts/run_tests.sh
+```
+
+Run the test suite with coverage:
+
+```bash
+uv run --group test pytest --cov=earthml
+```
+
+Concurrency tests use the multiprocessing `spawn` start method by default, supporting both Linux and macOS. On Linux, the `fork` start method can also be tested:
+
+```bash
+EARTHML_TEST_START_METHOD=fork ./scripts/run_tests.sh
+```
+
+The test suite currently covers experiment orchestration, multiprocessing safety, configuration persistence and artifact lifecycle management. Coverage will be extended as the library evolves.
+
+## Related repositories
+
+- [earthml-scripts](https://github.com/fingolfin00/earthml-scripts) — Experiment configurations, training and inference entry points, data preparation, benchmarks and scientific visualization.
+- [lsf-scripts](https://github.com/fingolfin00/lsf-scripts) — Juno HPC environment setup, LSF job submission and monitoring.
+
+## Development status
+
+EarthML is actively developed as part of a PhD research project focusing on machine learning-based bias correction of atmospheric and oceanographic forecasts.
