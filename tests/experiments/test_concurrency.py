@@ -198,8 +198,6 @@ class ConcurrencyTests(unittest.TestCase):
         return FakeSettings(self.root / "experiment")
 
     def test_installed_settings_round_trip(self):
-        if Settings is object:
-            self.skipTest("Full EarthML package not available in isolated harness")
         s = Settings(root_dir=self.root)
         with configuration_scope(s, initialize=True):
             self.assertTrue(s.config_path.is_file())
