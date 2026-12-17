@@ -87,6 +87,12 @@ torchaudio = [
 ]
 
 [dependency-groups]
+
+test = [
+    "pytest",
+    "pytest-cov",
+]
+
 dev = [
     "cdsapi>=0.7.7",
     "dask-gateway>=2025.4.0",
@@ -112,3 +118,7 @@ dev = [
     "global-land-mask>=1.0.0",
     "zarrdump>=0.7.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
