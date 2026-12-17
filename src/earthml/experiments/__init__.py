@@ -15,6 +15,12 @@ from .orchestration import (
     experiment_specs,
     experiment_members,
     experiment_tasks,
+    ParallelDimension,
+    TaskKey,
+    TaskSelection,
+    ExperimentTaskGroup,
+    experiment_task_groups,
+    select_task_group,
 )
 from .artifacts import (
     ExperimentArtifacts,
@@ -57,6 +63,12 @@ __all__ = [
     "experiment_specs",
     "experiment_members",
     "experiment_tasks",
+    "ParallelDimension",
+    "TaskKey",
+    "TaskSelection",
+    "ExperimentTaskGroup",
+    "experiment_task_groups",
+    "select_task_group",
 
     # Artifacts and completion tracking
     "ExperimentArtifacts",

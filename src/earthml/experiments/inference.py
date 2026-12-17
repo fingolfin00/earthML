@@ -41,6 +41,8 @@ from ..logging import (
 from .orchestration import (
     experiment_specs,
     experiment_members,
+    TaskSelection,
+    validate_task_selection,
 )
 from .utils import (
     LOG_EXTERNAL_LOGGERS,
@@ -542,7 +544,14 @@ def infer_standard_setting(
     *,
     options: InferenceSettings = InferenceSettings(),
     consolidate: bool = True,
+    task_keys: TaskSelection | None = None,
 ) -> None:
+    if task_keys is not None and consolidate:
+        raise ValueError("Selected-task inference requires consolidate=False")
+
+    specs = list(experiment_specs(s))
+    members = experiment_members(s)
+    validate_task_selection(specs, members, task_keys)
     configure_runtime(options)
     logger = get_logger()
     with logging_scope(
@@ -555,9 +564,11 @@ def infer_standard_setting(
     ):
         logger.info("Inference settings: %s", asdict(options))
         with configuration_scope(s):
-            # Preflight the whole configuration before preparing data or overwriting outputs
-            for spec in experiment_specs(s):
-                for member in experiment_members(s):
+            # Preflight selected tasks only; the runner rechecks under task locks.
+            for spec in specs:
+                for member in members:
+                    if task_keys is not None and (spec.name, member) not in task_keys:
+                        continue
                     if not training_is_complete(s, spec.name, member):
                         raise RuntimeError(f"Training is incomplete: {s.exp_dir / spec.name}{neural_member_suffix(member)}")
 
@@ -567,6 +578,7 @@ def infer_standard_setting(
 
             run_experiments(
                 s,
+                task_keys=task_keys,
                 is_complete=lambda name, member: (
                     not options.force_inference and standard_inference_complete(s, name, member, options)
                 ),

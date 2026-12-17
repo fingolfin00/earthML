@@ -41,6 +41,12 @@ from .execution import (
     configure_runtime,
 )
 from .runner import run_experiments
+from .orchestration import (
+    TaskSelection,
+    experiment_specs,
+    experiment_members,
+    validate_task_selection,
+)
 from .concurrency import configuration_scope
 from .artifacts import (
     ExperimentArtifacts,
@@ -57,11 +63,16 @@ def train(
     s: Settings,
     *,
     execution: ExecutionSettings = ExecutionSettings(),
+    task_keys: TaskSelection | None = None,
 ) -> None:
     logger = get_logger()
+    if task_keys is not None:
+        validate_task_selection(list(experiment_specs(s)), experiment_members(s), task_keys)
 
     if execution.dry_run:
         logger.info("Dry run: %s; execution=%s", s.exp_dir, asdict(execution))
+        if task_keys is not None:
+            logger.info("Selected tasks: %s", sorted(task_keys, key=repr))
         differences = s.check_existing_config()
 
         if differences:
@@ -101,6 +112,7 @@ def train(
         with configuration_scope(s, initialize=True):
             run_experiments(
                 s,
+                task_keys=task_keys,
                 is_complete=lambda name, member: (
                     not execution.force_retrain and training_is_complete(s, name, member)
                 ),

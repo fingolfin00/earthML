@@ -318,3 +318,138 @@ def experiment_tasks(
         for spec in experiment_specs(s):
             for member in members:
                 yield ExperimentTask(s, spec, member)
+
+# ==========================================================
+# Task grouping and selection (scheduler independent)
+# ==========================================================
+
+ParallelDimension = Literal[
+    "configuration", "variable", "region", "leadtime",
+    "init_period", "regional_subdivision", "neural_member",
+]
+TaskKey = tuple[str, NeuralMember | None]
+TaskSelection = frozenset[TaskKey]
+
+
+def validate_task_selection(
+    specs: Sequence[ExperimentSpec],
+    members: Sequence[NeuralMember | None],
+    task_keys: TaskSelection | None,
+) -> None:
+    """Reject empty, unknown or ambiguous task identities before execution"""
+    available = [(spec.name, member) for spec in specs for member in members]
+    if not available:
+        raise ValueError("No experiments selected")
+
+    if len(set(available)) != len(available):
+        raise ValueError("Duplicate task identities in scientific configuration")
+
+    if task_keys is not None:
+        if not task_keys:
+            raise ValueError("Empty task selection")
+        unknown = set(task_keys).difference(available)
+        if unknown:
+            raise ValueError(f"Unknown task identities: {unknown!r}")
+
+
+@dataclass(frozen=True)
+class ExperimentTaskGroup:
+    index: int # one-based, independent of scheduler
+    key: tuple[object, ...]
+    tasks: tuple[ExperimentTask, ...]
+
+    def iter_configurations(self) -> Iterator[tuple[Settings, TaskSelection]]:
+        """Collect selected tasks by configuration, keeping dataset reuse"""
+        grouped: dict[Path, tuple[Settings, set[TaskKey]]] = {}
+
+        for task in self.tasks:
+            path = task.settings.exp_dir.resolve()
+            if path not in grouped:
+                grouped[path] = (task.settings, set())
+            s, keys = grouped[path]
+            if s is not task.settings and not s.equals(task.settings):
+                raise ValueError(f"Conflicting configurations at {path}")
+            key = (task.spec.name, task.member)
+            if key in keys:
+                raise ValueError(f"Duplicate task: {path}, {key}")
+            keys.add(key)
+
+        for s, keys in grouped.values():
+            yield s, frozenset(keys)
+
+
+def experiment_task_groups(
+    configurations: Iterable[Settings],
+    parallel_by: Sequence[ParallelDimension] = (),
+) -> tuple[ExperimentTaskGroup, ...]:
+    """
+    Partition every task exactly once; preserve first-occurrence order.
+
+    An empty dimension sequence creates one group with all tasks. Groups
+    deliberately retain complete Settings objects, including all leadtimes.
+    Membership never depends on completion markers or GPU availability.
+    """
+    dimensions = tuple(parallel_by)
+    allowed = {
+        "configuration",
+        "variable",
+        "region",
+        "leadtime",
+        "init_period",
+        "regional_subdivision",
+        "neural_member",
+    }
+
+    if len(set(dimensions)) != len(dimensions) or not set(dimensions) <= allowed:
+        raise ValueError(f"Invalid parallel dimensions: {dimensions!r}")
+
+    groups: dict[tuple[object, ...], list[ExperimentTask]] = {}
+    seen_paths: set[Path] = set()
+    for s in configurations:
+        path = s.exp_dir.resolve()
+        if path in seen_paths:
+            raise ValueError(f"Duplicate configuration output path: {path}")
+
+        seen_paths.add(path)
+        specs = list(experiment_specs(s))
+        members = experiment_members(s)
+        validate_task_selection(specs, members, None)
+
+        for spec in specs:
+            for member in members:
+                task = ExperimentTask(s, spec, member)
+                values = {
+                    "configuration": str(path),
+                    "variable": s.var_fc,
+                    "region": s.region_name,
+                    "leadtime": (s.leadtime_unit.value, spec.leadtime),
+                    "init_period": spec.init_period,
+                    "regional_subdivision": spec.region_name if s.regional_training else None,
+                    "neural_member": member,
+                }
+                key = tuple(values[dimension] for dimension in dimensions)
+                groups.setdefault(key, []).append(task)
+
+    if not groups:
+        raise ValueError("No experiment tasks generated")
+
+    return tuple(
+        ExperimentTaskGroup(index, key, tuple(tasks))
+        for index, (key, tasks) in enumerate(groups.items(), start=1)
+    )
+
+
+def select_task_group(
+    groups: Sequence[ExperimentTaskGroup],
+    index: int | None = None,
+) -> ExperimentTaskGroup:
+    """Require explicit selection when multiple groups exist"""
+    if index is None:
+        if len(groups) != 1:
+            raise ValueError("Multiple task groups: select a one-based group index")
+        index = 1
+
+    if isinstance(index, bool) or not isinstance(index, int) or not 1 <= index <= len(groups):
+        raise ValueError(f"Task group index {index!r} outside 1..{len(groups)}")
+
+    return groups[index - 1]

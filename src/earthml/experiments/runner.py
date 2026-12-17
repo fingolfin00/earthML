@@ -21,7 +21,12 @@ from ..neural import (
 from ..logging import get_logger
 from .execution import resolve_accelerator_and_device
 from .artifacts import ExperimentArtifacts
-from .orchestration import experiment_specs, experiment_members
+from .orchestration import (
+    TaskSelection,
+    experiment_specs,
+    experiment_members,
+    validate_task_selection,
+)
 
 
 def run_experiments(
@@ -30,11 +35,13 @@ def run_experiments(
     is_complete: Callable[[str, NeuralMember | None], bool],
     process: Callable[..., None],
     compute_climatologies: bool = False,
+    task_keys: TaskSelection | None = None,
 ) -> None:
-    """
-    Prepare datasets once per leadtime and dispatch pending subexperiments.
+    """Prepare datasets once per leadtime and dispatch pending subexperiments.
 
     Training and inference supply their own completion checks and processing.
+    task_keys=None runs all tasks; otherwise only the selected names/members
+    are considered, without altering Settings or loading unselected leadtimes.
     Caller must hold a shared configuration lease. Each callback runs under
     the exclusive lock for that model; completion is checked again there.
     """
@@ -46,14 +53,19 @@ def run_experiments(
     dataset_kwargs = dataset_kwargs_from_settings(s)
     neural_members = experiment_members(s)
     specs = list(experiment_specs(s))
-    if not specs:
-        raise ValueError("No experiments selected")
+    validate_task_selection(specs, neural_members, task_keys)
     total_exps = len(specs)
 
     for lt, group in groupby(enumerate(specs, start=1), key=lambda item: item[1].leadtime):
         pending_experiments = []
         for exp_number, spec in group:
-            members = tuple(member for member in neural_members if not is_complete(spec.name, member))
+            selected_members = tuple(
+                member for member in neural_members
+                if task_keys is None or (spec.name, member) in task_keys
+            )
+            if not selected_members:
+                continue
+            members = tuple(member for member in selected_members if not is_complete(spec.name, member))
             if members:
                 pending_experiments.append((exp_number, spec, members))
             else:
