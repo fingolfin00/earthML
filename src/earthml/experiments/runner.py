@@ -43,7 +43,9 @@ def run_experiments(
     task_keys=None runs all tasks; otherwise only the selected names/members
     are considered, without altering Settings or loading unselected leadtimes.
     Caller must hold a shared configuration lease. Each callback runs under
-    the exclusive lock for that model; completion is checked again there.
+    the exclusive lock for that model. Both the initial completion check
+    and the recheck before processing hold the individual task lock.
+    is_complete must not acquire the task lock itself.
     """
     logger = get_logger()
     accelerator, device = resolve_accelerator_and_device()
@@ -65,7 +67,16 @@ def run_experiments(
             )
             if not selected_members:
                 continue
-            members = tuple(member for member in selected_members if not is_complete(spec.name, member))
+            # Completed task must be checked under its lock
+            # Release before preparing data, then recheck pending tasks
+            pending_members = []
+            for member in selected_members:
+                artifacts = ExperimentArtifacts(s, spec.name, member)
+                with artifacts.lock():
+                    if not is_complete(spec.name, member):
+                        pending_members.append(member)
+
+            members = tuple(pending_members)
             if members:
                 pending_experiments.append((exp_number, spec, members))
             else:
@@ -73,6 +84,7 @@ def run_experiments(
                     f"[green]Skipping experiment {exp_number}/{total_exps}: "
                     f"{spec.name} is already complete.[/green]"
                 )
+
         if not pending_experiments:
             continue
 
