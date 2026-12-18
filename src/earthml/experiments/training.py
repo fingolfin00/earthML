@@ -99,24 +99,16 @@ def train(
         name="experiment",
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
-        logger.print("=" * 80)
-        logger.print(
-            f"Starting training for "
-            f"variable={s.var_fc}, "
-            f"region={s.region_name}"
+        logger.info(
+            "Training configuration: %s | selected_tasks=%s",
+            s.output_name,
+            len(task_keys) if task_keys is not None else "all",
         )
-        logger.print(
-            f"Experiment: {s.output_name}"
-        )
-        logger.print(
-            f"Lead times: {s.leadtimes} {s.leadtime_unit.value}"
-        )
-        logger.print(
-            f"Training subsamples: {s.train_subsamples}"
-        )
-        logger.print("=" * 80)
 
-        logger.info("Execution settings: %s", asdict(execution))
+        logger.debug(
+            "Execution settings: %s",
+            asdict(execution),
+        )
 
         with configuration_scope(s, initialize=True):
             run_experiments(

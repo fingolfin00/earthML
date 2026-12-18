@@ -715,13 +715,24 @@ def infer_standard_setting(
     validate_task_selection(specs, members, task_keys)
     configure_runtime(options)
     logger = get_logger()
+
     with logging_scope(
         logger,
         s.exp_dir / "logs",
         name="inference",
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
-        logger.info("Inference settings: %s", asdict(options))
+        logger.info(
+            "Inference configuration: %s | selected_tasks=%s",
+            s.output_name,
+            len(task_keys) if task_keys is not None else "all",
+        )
+
+        logger.debug(
+            "Inference settings: %s",
+            asdict(options),
+        )
+
         with configuration_scope(s):
             def is_complete(name: str, member: NeuralMember | None) -> bool:
                 if not training_is_complete(s, name, member):
