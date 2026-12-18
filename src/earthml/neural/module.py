@@ -366,7 +366,7 @@ class EarthMLLightningModule(L.LightningModule):
                 value,
                 on_step=False,
                 on_epoch=True,
-                logger=True,
+                logger=self.logger is not None,
                 batch_size=batch_size,
             )
 
@@ -449,7 +449,7 @@ class EarthMLLightningModule(L.LightningModule):
                 loss,
                 on_step=False,
                 on_epoch=True,
-                logger=True,
+                logger=self.logger is not None,
                 batch_size=batch_size,
             )
 
@@ -467,7 +467,7 @@ class EarthMLLightningModule(L.LightningModule):
             metrics,
             on_step=False,
             on_epoch=True,
-            logger=True,
+            logger=self.logger is not None,
         )
 
         # ------------------------------------------------------
