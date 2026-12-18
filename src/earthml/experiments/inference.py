@@ -418,9 +418,9 @@ def standard_inference_complete(
     return all(path.is_dir() for path in stores)
 
 
-def _remove_normalized_store(path: Path) -> None:
+def _remove_prediction_store(path: Path) -> None:
     """
-    Remove a known generated normalized store without following symlinks.
+    Remove a known generated prediction store without following symlinks.
 
     Caller must hold the task lock for per-task stores or the exclusive
     configuration lease for combined stores.
@@ -428,8 +428,28 @@ def _remove_normalized_store(path: Path) -> None:
     if path.is_symlink():
         path.unlink()
     elif path.exists():
-        # A regular file at a Zarr directory path is unexpected
         shutil.rmtree(path)
+
+def _remove_intermediate_predictions(
+    s: Settings,
+) -> None:
+    logger = get_logger()
+    removed = 0
+
+    for spec in experiment_specs(s):
+        for member in experiment_members(s):
+            artifacts = ExperimentArtifacts(s, spec.name, member)
+
+            for path in artifacts.prediction_stores:
+                for store in (path, normalized_prediction_store(path)):
+                    if store.exists() or store.is_symlink():
+                        _remove_prediction_store(store)
+                        removed += 1
+
+    logger.info(
+        "Removed %d intermediate prediction stores",
+        removed,
+    )
 
 
 def _core_inference(
@@ -476,7 +496,7 @@ def _core_inference(
 
         if not options.save_normalized_fields:
             for path in artifacts.prediction_stores:
-                _remove_normalized_store(normalized_prediction_store(path))
+                _remove_prediction_store(normalized_prediction_store(path))
 
         signature = _standard_signature(s, exp_name, member, options)
         checkpoint = standard_checkpoint(s, exp_name, member, options)
@@ -644,21 +664,31 @@ def consolidate_setting(
 ) -> None:
     """Validate complete inference outputs and consolidate a configuration."""
     logger = get_logger()
+
     with logging_scope(
         logger, s.exp_dir / "logs", name="consolidation",
-        cumulative=False, capture_streams=True, external_loggers=LOG_EXTERNAL_LOGGERS,
+        cumulative=False, capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         with configuration_scope(s, exclusive=True):
             consolidation_marker(s).unlink(missing_ok=True)
+
             for spec in experiment_specs(s):
                 for member in experiment_members(s):
-                    if not standard_inference_complete(s, spec.name, member, options):
-                        raise RuntimeError(f"Inference incomplete: {spec.name}{neural_member_suffix(member)}")
+                    if not standard_inference_complete(
+                        s, spec.name, member, options
+                    ):
+                        raise RuntimeError(
+                            f"Inference incomplete: "
+                            f"{spec.name}{neural_member_suffix(member)}"
+                        )
 
             # Only consolidation may modify combined stores
             if not options.save_normalized_fields:
                 for partition in ("train", "val", "test"):
-                    _remove_normalized_store(s.output_dir / f"{partition}_normalized.zarr")
+                    _remove_prediction_store(
+                        s.output_dir / f"{partition}_normalized.zarr"
+                    )
 
             for partition, records in prediction_records(s).items():
                 if not records:
@@ -672,7 +702,10 @@ def consolidate_setting(
 
                 if options.save_normalized_fields:
                     normalized = [
-                        (lt, period, region, member, normalized_prediction_store(path))
+                        (
+                            lt, period, region, member,
+                            normalized_prediction_store(path),
+                        )
                         for lt, period, region, member, path in records
                     ]
 
@@ -685,4 +718,10 @@ def consolidate_setting(
 
             atomic_write_text(consolidation_marker(s), "")
 
-            logger.print(f"[green]Consolidation completed: {s.output_name}[/green]")
+            logger.print(
+                f"[green]Consolidation completed: {s.output_name}[/green]"
+            )
+
+            # Remove intermediate stores only after successful consolidation
+            if options.remove_intermediate_predictions:
+                _remove_intermediate_predictions(s)

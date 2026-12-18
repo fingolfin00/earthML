@@ -44,6 +44,7 @@ class InferenceSettings(RuntimeSettings):
     weights: Literal["best", "last"] = "best"
     force_inference: bool = False
     save_normalized_fields: bool = False
+    remove_intermediate_predictions: bool = False
     log_monthly: bool = False
 
     def __post_init__(self) -> None:
