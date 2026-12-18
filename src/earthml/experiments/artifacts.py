@@ -49,6 +49,10 @@ class ExperimentArtifacts:
         return self.exp_dir / "logs"
 
     @property
+    def training_recap(self) -> Path:
+        return self.logs / f"training_recap{self.suffix}.json"
+
+    @property
     def profiling_dir(self) -> Path:
         s = self.settings
         path = s.profiling_dir / self.exp_name
