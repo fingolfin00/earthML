@@ -1,7 +1,10 @@
 from typing import Literal, Mapping, Sequence
 from dataclasses import asdict
+
 from functools import partial
 from pathlib import Path
+
+from time import perf_counter
 
 import gc
 import json
@@ -38,6 +41,7 @@ from ..logging import (
     get_logger,
     logging_scope,
     log_renderable,
+    interactive_logging,
 )
 
 from .orchestration import (
@@ -86,6 +90,14 @@ def test_predictions(
     save_normalized: bool = False,
 ):
     logger = get_logger()
+
+    started_at = perf_counter()
+
+    logger.info(
+        "Generating predictions | store=%s | samples=%d",
+        preds_store.name,
+        len(dataset),
+    )
 
     if (
         normalize_target.mean_spec == "sample"
@@ -335,6 +347,13 @@ def test_predictions(
     del preds_norm, preds, preds_ds
     if hasattr(model, "test_preds"):
         del model.test_preds
+
+    logger.info(
+        "Predictions saved | store=%s | normalized=%s | elapsed=%.1fs",
+        preds_store.name,
+        save_normalized,
+        perf_counter() - started_at,
+    )
 
 
 def load_normalizers(
@@ -601,9 +620,13 @@ def _core_inference(
                 devices=1,
                 precision=s.trainer_precision,
                 deterministic=options.deterministic,
-                benchmark=options.cudnn_benchmark and not options.deterministic,
+                benchmark=(
+                    options.cudnn_benchmark
+                    and not options.deterministic
+                ),
                 logger=False,
                 enable_checkpointing=False,
+                enable_progress_bar=interactive_logging(),
             )
 
             train_store, val_store, test_store = experiment_stores(

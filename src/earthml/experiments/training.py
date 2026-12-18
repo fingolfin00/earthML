@@ -24,6 +24,7 @@ from ..neural import (
     Normalize,
     SplitDataModule,
     LearningRateChangePrinter,
+    EpochLoggingCallback,
     RichEarlyStopping,
     build_net,
     NeuralMember,
@@ -33,6 +34,8 @@ from ..logging import (
     logging_scope,
     get_logger,
     log_renderable,
+    get_logging_mode,
+    interactive_logging,
 )
 from ..profiling import TrainingProfiler
 
@@ -511,10 +514,15 @@ def _core_train(
                 accelerator=accelerator,
                 devices=1,
                 precision=s.trainer_precision,
+
                 # gradient_clip_val=1.0,  # Recommended starting value (e.g., 0.5, 1.0, 5.0)
                 # gradient_clip_algorithm="norm",  # "norm" for clipping by norm, "value" for clipping by value
+
                 log_every_n_steps=execution.log_every_n_steps,
                 logger=tb_logger,
+                enable_progress_bar=interactive_logging(),
+                enable_model_summary=get_logging_mode() != "batch",
+
                 accumulate_grad_batches=s.accumulate_grad_batches,
                 # callbacks=[],
                 # enable_checkpointing=False,
@@ -537,6 +545,15 @@ def _core_train(
                 datamodule=train_datamodule,
                 ckpt_path=resume_checkpoint,
             )
+
+            early_stopping = train_trainer.early_stopping_callback
+            if early_stopping is not None:
+                logger.info(
+                    "Training finished | epochs=%d | best_val=%.6f | early_stopped=%s",
+                    train_trainer.current_epoch,
+                    float(early_stopping.best_score),
+                    early_stopping.stopped_epoch > 0,
+                )
 
             for path in artifacts.training_artifacts:
                 if not path.is_file():
@@ -587,7 +604,7 @@ def init_callbacks(
         RichEarlyStopping(
             monitor="val_loss",
             patience=patience,
-            verbose=True,
+            verbose=get_logging_mode() != "batch",
             mode="min",
         )
     )
@@ -616,13 +633,11 @@ def init_callbacks(
         )
     )
 
-    callbacks.append(
-        LearningRateChangePrinter()
-    )
-
-    callbacks.append(
-        RichProgressBar()
-    )
+    if interactive_logging():
+        callbacks.append(LearningRateChangePrinter())
+        callbacks.append(RichProgressBar())
+    else:
+        callbacks.append(EpochLoggingCallback())
 
     return callbacks
 
