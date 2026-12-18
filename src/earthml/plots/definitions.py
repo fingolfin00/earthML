@@ -5,7 +5,7 @@ PlotMode = Literal[
     "maps",
     "profiles",
     "timeseries",
-    "histograms"
+    "histograms",
     "scalar_diff_scatter",
     "all",
 ]
