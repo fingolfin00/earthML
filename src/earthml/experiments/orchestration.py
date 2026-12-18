@@ -196,42 +196,82 @@ class ExperimentConfig:
     ablation_mode: Literal["ofat", "grid"] = "ofat"
     extra_configurations: Callable[[Settings], Iterable[tuple[str, Settings]]] | None = None
 
-    def iter_settings(self) -> Iterator[Settings]:
+    def iter_settings(
+        self,
+        *,
+        verbose: bool = False,
+    ) -> Iterator[Settings]:
+
         logger = get_logger()
         groups = []
         paths = set()
 
         for region_name, region in self.regions.items():
             for var in self.variables:
-                base = self.settings_factory(var, region_name, region)
-                configurations = list(generate_ablation_settings(
-                    base, self.ablations, mode=self.ablation_mode,
-                ))
+                base = self.settings_factory(
+                    var,
+                    region_name,
+                    region,
+                )
+
+                configurations = list(
+                    generate_ablation_settings(
+                        base,
+                        self.ablations,
+                        mode=self.ablation_mode,
+                    )
+                )
 
                 if self.extra_configurations is not None:
-                    configurations.extend(self.extra_configurations(base))
-                configurations = finalize_ablation_settings(configurations)
+                    configurations.extend(
+                        self.extra_configurations(base)
+                    )
+
+                configurations = finalize_ablation_settings(
+                    configurations
+                )
 
                 for _, s in configurations:
                     if s.exp_dir in paths:
-                        raise ValueError(f"Duplicate experiment output path: {s.exp_dir}")
+                        raise ValueError(
+                            f"Duplicate experiment output path: {s.exp_dir}"
+                        )
+
                     paths.add(s.exp_dir)
 
-                groups.append((var, region_name, configurations))
+                groups.append(
+                    (var, region_name, configurations)
+                )
 
         for var, region_name, configurations in groups:
             total = len(configurations)
-            if self.ablations:
-                logger.info("Generated %d configurations for variable=%s, region=%s; ablation mode=%s", total, var, region_name, self.ablation_mode)
-            for index, (name, s) in enumerate(configurations, start=1):
-                logger.print("=" * 80)
-                logger.print(f"Variable: {s.var_fc}")
-                logger.print(f"Region: {s.region_name}")
-                if name:
-                    logger.print(f"Ablation: {name}")
-                logger.print(f" Configuration {index}/{total}")
-                logger.print(f" Output: {s.exp_dir}")
-                logger.print("=" * 80)
+
+            if verbose:
+                logger.info(
+                    "Generated %d configurations for "
+                    "variable=%s, region=%s; ablation mode=%s",
+                    total,
+                    var,
+                    region_name,
+                    self.ablation_mode,
+                )
+
+            for index, (name, s) in enumerate(
+                configurations,
+                start=1,
+            ):
+                if verbose:
+                    logger.info(
+                        "Configuration %d/%d | "
+                        "variable=%s | region=%s | ablation=%s | output=%s",
+                        index,
+                        total,
+                        s.var_fc,
+                        s.region_name,
+                        name or "baseline",
+                        s.exp_dir,
+                    )
+
                 yield s
 
 
