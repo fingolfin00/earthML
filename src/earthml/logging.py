@@ -1,4 +1,4 @@
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable, Literal, get_args
 from collections.abc import Iterator
 
 import logging
@@ -24,6 +24,13 @@ LoggingMode = Literal[
     "debug",
 ]
 
+Diagnostic = Literal[
+    "normalization",
+    "month_sampler",
+]
+
+DiagnosticSelection = Iterable[Diagnostic] | Literal["all", "none"]
+
 ResolvedLoggingMode = Literal[
     "interactive",
     "batch",
@@ -31,6 +38,9 @@ ResolvedLoggingMode = Literal[
 ]
 
 _LOGGING_MODE: ResolvedLoggingMode | None = None
+
+_DIAGNOSTICS: frozenset[Diagnostic] = frozenset()
+
 _ACTIVE_LOG_PATH: Path | None = None
 
 _EXECUTION_ID: str | None = None
@@ -39,6 +49,8 @@ DEFAULT_EXTERNAL_LOGGERS = (
     "lightning",
     "py.warnings",
 )
+
+AVAILABLE_DIAGNOSTICS = frozenset(get_args(Diagnostic))
 
 DEFAULT_LOGGER_NAME = "earthml"
 DEFAULT_LOG_FORMAT = "%(message)s"
@@ -64,10 +76,12 @@ def _coerce_level(level: int | str) -> int:
     if isinstance(level, int):
         return level
 
-    return logging.getLevelNamesMapping().get(
-        level.upper(),
-        logging.INFO,
-    )
+    levels = logging.getLevelNamesMapping()
+
+    if level.upper() not in levels:
+        raise ValueError(f"Unsupported logging level: {level!r}")
+
+    return levels[level.upper()]
 
 
 def _unwrap_logger(
@@ -357,11 +371,8 @@ def log_renderable(
 # ==========================================================
 
 def resolve_logging_mode(
-    mode: LoggingMode | None = None,
+    mode: LoggingMode = "auto",
 ) -> ResolvedLoggingMode:
-
-    if mode is None:
-        mode = os.environ.get("EARTHML_LOG_MODE", "auto")
 
     if mode == "auto":
         if os.environ.get("LSB_JOBID"):
@@ -377,13 +388,53 @@ def resolve_logging_mode(
 
     return mode
 
-
 def get_logging_mode() -> ResolvedLoggingMode:
     return _LOGGING_MODE or resolve_logging_mode()
 
-
 def interactive_logging() -> bool:
     return get_logging_mode() == "interactive"
+
+# ==========================================================
+# Logging diagnostics
+# ==========================================================
+
+def resolve_diagnostics(
+    diagnostics: DiagnosticSelection = (),
+) -> frozenset[Diagnostic]:
+
+    if diagnostics == "all":
+        return AVAILABLE_DIAGNOSTICS
+
+    if diagnostics == "none":
+        return frozenset()
+
+    if isinstance(diagnostics, str):
+        raise ValueError(
+            f"Unsupported diagnostic selection: {diagnostics!r}"
+        )
+
+    selected = frozenset(diagnostics)
+
+    unknown = selected - AVAILABLE_DIAGNOSTICS
+
+    if unknown:
+        raise ValueError(
+            f"Unsupported diagnostics: {sorted(unknown)}. "
+            f"Available diagnostics: {sorted(AVAILABLE_DIAGNOSTICS)}"
+        )
+
+    return selected
+
+def get_diagnostics() -> frozenset[Diagnostic]:
+    return _DIAGNOSTICS
+
+def diagnostic_enabled(
+    name: Diagnostic,
+) -> bool:
+    if name not in AVAILABLE_DIAGNOSTICS:
+        raise ValueError(f"Unknown diagnostic: {name!r}")
+
+    return name in get_diagnostics()
 
 # ==========================================================
 # Logger configuration
@@ -391,7 +442,8 @@ def interactive_logging() -> bool:
 
 def configure_logging(
     *,
-    mode: LoggingMode | None = None,
+    mode: LoggingMode = "auto",
+    diagnostics: DiagnosticSelection = (),
     level: int | str | None = None,
     logger_name: str = DEFAULT_LOGGER_NAME,
     console: Console | None = None,
@@ -402,9 +454,14 @@ def configure_logging(
     capture_warnings: bool = True,
 ) -> EarthMLLogger:
 
-    global _LOGGING_MODE
+    global _LOGGING_MODE, _DIAGNOSTICS
 
-    _LOGGING_MODE = resolve_logging_mode(mode)
+    resolved_mode = resolve_logging_mode(mode)
+    resolved_diagnostics = resolve_diagnostics(diagnostics)
+
+    _LOGGING_MODE = resolved_mode
+    _DIAGNOSTICS = resolved_diagnostics
+
     interactive = interactive_logging()
 
     if level is None:
@@ -458,6 +515,12 @@ def configure_logging(
 
     if capture_warnings:
         logging.captureWarnings(True)
+
+    if _DIAGNOSTICS:
+        logger.info(
+            "Enabled diagnostics: %s",
+            ", ".join(sorted(_DIAGNOSTICS)),
+        )
 
     return EarthMLLogger(logger)
 
@@ -577,7 +640,7 @@ def link_execution_log(
     if not source.is_file():
         raise FileNotFoundError(source)
 
-    directory = Path(directory)
+    directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
 
     link = directory / source.name
