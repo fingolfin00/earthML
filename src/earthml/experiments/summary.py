@@ -2,6 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from itertools import islice
 
 import json
 
@@ -13,6 +14,7 @@ from ..base import Settings, atomic_write_text
 from ..misc import Table
 from ..neural import (
     XarrayDataset,
+    XarraySubset,
     Normalize,
     SplitDataModule,
     NeuralMember,
@@ -22,7 +24,7 @@ from ..logging import get_logger, log_renderable, get_logging_mode
 from .execution import ExecutionSettings
 
 # ===================
-# Recap table
+# Class
 # ===================
 
 @dataclass(frozen=True)
@@ -31,6 +33,9 @@ class TrainingRecap:
     full: dict
     batch_keys: tuple[str, ...]
 
+# ===================
+# Helpers
+# ===================
 
 def _recap_json_default(obj):
     """Convert non-standard training metadata to JSON-compatible values"""
@@ -66,12 +71,32 @@ def _recap_json_default(obj):
         f"Unsupported recap value: {type(obj).__name__}"
     )
 
+def _dataset_shape(
+    dataset: XarrayDataset | XarraySubset | None,
+    field: str,
+) -> tuple[int, ...] | None:
+
+    if dataset is None:
+        return None
+
+    if isinstance(dataset, XarraySubset):
+        source = dataset.dataset
+        return (
+            len(dataset),
+            *getattr(source, field).shape[1:],
+        )
+
+    return tuple(getattr(dataset, field).shape)
+
+# ===================
+# Recap table
+# ===================
 
 def save_training_recap(
     recap: TrainingRecap,
     path: Path,
 ) -> None:
-    """Persist the complete training metadata."""
+    """Persist the complete training metadata"""
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -98,16 +123,14 @@ def training_recap(
     device: torch.device,
     leadtime: int | float | str,
     execution: ExecutionSettings,
-    normalization_name: str,
     normalize_input: Normalize,
-    dry_run: bool,
-    force_retrain: bool,
     exp_name: str | None = None,
     weights_dir: Path | None = None,
     checkpoints_dir: Path | None = None,
     source_initialization_times: Mapping[str, Sequence] | None = None,
     member: NeuralMember | None = None,
 ) -> TrainingRecap:
+    """Generate training metadata according to the logging mode"""
     train_dataset = datamodule.train_dataset
     val_dataset = datamodule.val_dataset
 
@@ -121,6 +144,8 @@ def training_recap(
     optimizer_steps_per_epoch = int(
         np.ceil(n_train_batches / s.accumulate_grad_batches)
     )
+
+    normalization_name = type(normalize_input).__name__
 
     # ----------------------------------------------------------
     # Initialization-time diagnostics
@@ -268,8 +293,8 @@ def training_recap(
     add_section(
         "run",
         detail={
-            "dry_run": dry_run,
-            "force_retrain": force_retrain,
+            "dry_run": execution.dry_run,
+            "force_retrain": execution.force_retrain,
         },
     )
 
@@ -298,7 +323,7 @@ def training_recap(
                 f"x lon={s.regional_training_lon_size}"
                 if s.regional_training else None
             ),
-            "grid_shape": tuple(train_dataset.x.shape[-2:]),
+            "grid_shape": _dataset_shape(train_dataset, "x")[-2:],
         },
         detail={
             "regional_training": s.regional_training,
@@ -349,18 +374,12 @@ def training_recap(
     add_section(
         "dataset",
         batch={
-            "train_x": tuple(train_dataset.x.shape),
-            "train_y": tuple(train_dataset.y.shape),
-            "val_x": (
-                tuple(val_dataset.x.shape)
-                if val_dataset is not None else None
-            ),
-            "val_y": (
-                tuple(val_dataset.y.shape)
-                if val_dataset is not None else None
-            ),
-            "test_x": tuple(test_dataset.x.shape),
-            "test_y": tuple(test_dataset.y.shape),
+            "train_x": _dataset_shape(train_dataset, "x"),
+            "train_y": _dataset_shape(train_dataset, "y"),
+            "val_x": _dataset_shape(val_dataset, "x"),
+            "val_y": _dataset_shape(val_dataset, "y"),
+            "test_x": _dataset_shape(test_dataset, "x"),
+            "test_y": _dataset_shape(test_dataset, "y"),
         },
         detail={
             "train_available_samples": len(source_train_dataset),
@@ -522,7 +541,7 @@ def training_recap(
 def print_training_recap(
     recap: TrainingRecap,
 ) -> None:
-    """Render training metadata according to the logging mode."""
+    """Render training metadata according to the logging mode"""
 
     logger = get_logger()
     mode = get_logging_mode()
@@ -565,16 +584,24 @@ def print_training_recap(
 # ===================
 
 def print_normalization_diagnostics(
-    dataset: XarrayDataset,
+    dataset: XarrayDataset | XarraySubset,
     sample_index: int = 0,
 ) -> None:
-    """Compare raw and normalized values for a dataset sample."""
+    """Compare raw and normalized values for a dataset sample"""
 
     logger = get_logger()
 
-    # Raw sample
-    x_raw = dataset.x[sample_index]
-    y_raw = dataset.y[sample_index]
+    # Resolve the original dataset and sample index
+    if isinstance(dataset, XarraySubset):
+        source = dataset.dataset
+        source_index = dataset.indices[sample_index]
+    else:
+        source = dataset
+        source_index = sample_index
+
+    # Raw sample, before applying transformations
+    x_raw = source.x[source_index].clone()
+    y_raw = source.y[source_index].clone()
 
     # Transformed sample
     x, y, mask, month = dataset[sample_index]
@@ -624,11 +651,9 @@ def print_month_sampler_diagnostics(
     datamodule: SplitDataModule,
     max_batches: int = 20,
 ) -> None:
-    """Inspect the temporal composition of training batches."""
+    """Inspect the temporal composition of training batches"""
 
     logger = get_logger()
-
-    loader = datamodule.train_dataloader()
     dataset = datamodule.train_dataset
 
     time_dim = dataset.input_ds.earthml.guessed_dims.time
@@ -654,30 +679,29 @@ def print_month_sampler_diagnostics(
 
     recap = {}
 
-    for batch_index, batch_indices in enumerate(loader.batch_sampler):
-        if batch_index >= max_batches:
-            break
+    with torch.random.fork_rng(devices=[]):
+        loader = datamodule.train_dataloader()
 
-        batch_indices = torch.as_tensor(
-            batch_indices,
-            dtype=torch.long,
-        )
+        for batch_index, batch_indices in enumerate(
+            islice(loader.batch_sampler, max_batches)
+        ):
+            batch_indices = torch.as_tensor(
+                batch_indices,
+                dtype=torch.long,
+            )
 
-        months = dataset.months[batch_indices]
+            months = dataset.months[batch_indices]
+            times = sample_times[batch_indices.cpu().numpy()]
 
-        times = sample_times[
-            batch_indices.cpu().numpy()
-        ]
+            years = pd.DatetimeIndex(times).year
+            unique_years = np.unique(years)
 
-        years = pd.DatetimeIndex(times).year
-        unique_years = np.unique(years)
-
-        recap[f"Batch {batch_index + 1}"] = {
-            "months": torch.unique(months).tolist(),
-            "size": len(batch_indices),
-            "n_years": len(unique_years),
-            "years": unique_years.tolist(),
-        }
+            recap[f"Batch {batch_index + 1}"] = {
+                "months": torch.unique(months).tolist(),
+                "size": len(batch_indices),
+                "n_years": len(unique_years),
+                "years": unique_years.tolist(),
+            }
 
     log_renderable(
         Table(
