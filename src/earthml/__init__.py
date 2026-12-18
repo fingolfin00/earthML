@@ -155,14 +155,18 @@ if TYPE_CHECKING:
 
     from .logging import (
         EarthMLLogger,
+        LoggingMode,
+        ResolvedLoggingMode,
         add_file_handler,
         configure_logging,
         get_logger,
         log_renderable,
         remove_file_handler,
         get_execution_id,
-        link_job_log,
         logging_scope,
+        resolve_logging_mode,
+        get_logging_mode,
+        interactive_logging,
     )
 
     from .profiling import (
@@ -357,14 +361,18 @@ __all__ = [
 
     # Logging
     "EarthMLLogger",
+    "LoggingMode",
+    "ResolvedLoggingMode",
     "add_file_handler",
     "configure_logging",
     "get_logger",
     "log_renderable",
     "remove_file_handler",
     "get_execution_id",
-    "link_job_log",
     "logging_scope",
+    "resolve_logging_mode",
+    "get_logging_mode",
+    "interactive_logging",
 
     # Profiling
     "ProfilingMode",
@@ -553,14 +561,18 @@ _EXPORTS = {
 
     # Logging
     "EarthMLLogger": (".logging", "EarthMLLogger"),
+    "LoggingMode": (".logging", "LoggingMode"),
+    "ResolvedLoggingMode": (".logging", "ResolvedLoggingMode"),
     "add_file_handler": (".logging", "add_file_handler"),
     "configure_logging": (".logging", "configure_logging"),
     "get_logger": (".logging", "get_logger"),
     "log_renderable": (".logging", "log_renderable"),
     "remove_file_handler": (".logging", "remove_file_handler"),
     "get_execution_id": (".logging", "get_execution_id"),
-    "link_job_log": (".logging", "link_job_log"),
     "logging_scope": (".logging", "logging_scope"),
+    "resolve_logging_mode": (".logging", "resolve_logging_mode"),
+    "get_logging_mode": (".logging", "get_logging_mode"),
+    "interactive_logging": (".logging", "interactive_logging"),
 
     # Profiling
     "ProfilingMode": (".profiling", "ProfilingMode"),

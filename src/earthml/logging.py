@@ -1,14 +1,14 @@
+from typing import Any, Iterable, Literal
+from collections.abc import Iterator
+
 import logging
 import os
 import socket
 import sys
-import threading
 
-from collections.abc import Iterator
 from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, TextIO
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -16,6 +16,22 @@ from rich.logging import RichHandler
 # ==========================================================
 # Constants and shared state
 # ==========================================================
+
+LoggingMode = Literal[
+    "auto",
+    "interactive",
+    "batch",
+    "debug",
+]
+
+ResolvedLoggingMode = Literal[
+    "interactive",
+    "batch",
+    "debug",
+]
+
+_LOGGING_MODE: ResolvedLoggingMode | None = None
+_ACTIVE_LOG_PATH: Path | None = None
 
 _EXECUTION_ID: str | None = None
 
@@ -83,22 +99,6 @@ def _iter_effective_handlers(
             break
 
         current = current.parent
-
-
-def _attach_handler(
-    logger: logging.Logger,
-    handler: logging.Handler,
-) -> None:
-    if handler not in logger.handlers:
-        logger.addHandler(handler)
-
-
-def _detach_handler(
-    logger: logging.Logger,
-    handler: logging.Handler,
-) -> None:
-    if handler in logger.handlers:
-        logger.removeHandler(handler)
 
 
 def _remove_managed_handlers(
@@ -188,12 +188,6 @@ class EarthMLLogger:
         if not self._logger.isEnabledFor(log_level):
             return
 
-        rendered_text = _render_to_text(
-            *args,
-            sep=sep,
-            end=end,
-        )
-
         has_rich_handler = False
         rich_handlers: list[RichHandler] = []
         other_handlers: list[logging.Handler] = []
@@ -224,6 +218,15 @@ class EarthMLLogger:
                     sep=sep,
                     end=end,
                 )
+
+        if not other_handlers:
+            return
+
+        rendered_text = _render_to_text(
+            *args,
+            sep=sep,
+            end=end,
+        )
 
         if not rendered_text:
             return
@@ -350,39 +353,93 @@ def log_renderable(
     )
 
 # ==========================================================
+# Logging mode
+# ==========================================================
+
+def resolve_logging_mode(
+    mode: LoggingMode | None = None,
+) -> ResolvedLoggingMode:
+
+    if mode is None:
+        mode = os.environ.get("EARTHML_LOG_MODE", "auto")
+
+    if mode == "auto":
+        if os.environ.get("LSB_JOBID"):
+            return "batch"
+
+        if not sys.stderr.isatty():
+            return "batch"
+
+        return "interactive"
+
+    if mode not in ("interactive", "batch", "debug"):
+        raise ValueError(f"Unsupported logging mode: {mode!r}")
+
+    return mode
+
+
+def get_logging_mode() -> ResolvedLoggingMode:
+    return _LOGGING_MODE or resolve_logging_mode()
+
+
+def interactive_logging() -> bool:
+    return get_logging_mode() == "interactive"
+
+# ==========================================================
 # Logger configuration
 # ==========================================================
 
 def configure_logging(
     *,
-    level: int | str = logging.INFO,
+    mode: LoggingMode | None = None,
+    level: int | str | None = None,
     logger_name: str = DEFAULT_LOGGER_NAME,
     console: Console | None = None,
-    show_time: bool = False,
-    show_level: bool = False,
+    show_time: bool | None = None,
+    show_level: bool | None = None,
     show_path: bool = False,
     console_markup: bool = True,
     capture_warnings: bool = True,
 ) -> EarthMLLogger:
-    """
-    Configure the shared EarthML console logger.
 
-    Call this once near the start of the application.
-    """
+    global _LOGGING_MODE
+
+    _LOGGING_MODE = resolve_logging_mode(mode)
+    interactive = interactive_logging()
+
+    if level is None:
+        level = (
+            logging.DEBUG
+            if _LOGGING_MODE == "debug"
+            else logging.INFO
+        )
+
     console_level = _coerce_level(level)
 
     logger = logging.getLogger(logger_name)
-    logger.setLevel(logging.DEBUG)
+    logger.setLevel(console_level)
     logger.propagate = False
 
     _remove_managed_handlers(logger)
 
+    if console is None:
+        console = (
+            _SHARED_CONSOLE
+            if interactive
+            else Console(
+                stderr=True,
+                force_terminal=False,
+                color_system=None,
+                width=120,
+            )
+        )
+
     console_handler = RichHandler(
-        console=console or _SHARED_CONSOLE,
+        console=console,
         markup=console_markup,
-        rich_tracebacks=True,
-        show_time=show_time,
-        show_level=show_level,
+        rich_tracebacks=interactive,
+        show_time=not interactive if show_time is None else show_time,
+        show_level=not interactive if show_level is None else show_level,
         show_path=show_path,
     )
 
@@ -425,219 +482,52 @@ def add_file_handler(
     logger: EarthMLLogger | logging.Logger,
     log_file: str | Path,
     *,
-    level: int | str = logging.DEBUG,
+    level: int | str = logging.INFO,
     mode: str = "a",
-    external_loggers: Iterable[str] = (),
 ) -> logging.FileHandler:
-    """
-    Add an experiment file handler.
 
-    The same handler can optionally be attached to external logger
-    hierarchies, for example Lightning:
-
-        add_file_handler(
-            logger,
-            log_file,
-            external_loggers=("lightning.pytorch",),
-        )
-
-    External logger names are stored on the handler so that
-    remove_file_handler() can detach them automatically.
-    """
     raw_logger = _unwrap_logger(logger)
 
-    log_path = Path(log_file)
-    log_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    log_path = Path(log_file).resolve()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    resolved_path = str(log_path.resolve())
-
-    for existing_handler in raw_logger.handlers:
-        existing_path = getattr(
-            existing_handler,
-            "_earthml_file_path",
-            None,
-        )
-
-        if existing_path != resolved_path:
-            continue
-
-        if not isinstance(
-            existing_handler,
-            logging.FileHandler,
+    for handler in raw_logger.handlers:
+        if (
+            isinstance(handler, logging.FileHandler)
+            and handler.baseFilename == str(log_path)
         ):
-            raise TypeError(
-                f"Existing handler for {log_path} "
-                "is not a FileHandler"
-            )
+            return handler
 
-        # Attach any newly requested external loggers as well.
-        attached_loggers = set(
-            getattr(
-                existing_handler,
-                "_earthml_external_loggers",
-                (),
-            )
-        )
-
-        for logger_name in external_loggers:
-            external_logger = logging.getLogger(logger_name)
-
-            _attach_handler(
-                external_logger,
-                existing_handler,
-            )
-
-            attached_loggers.add(logger_name)
-
-        existing_handler._earthml_external_loggers = tuple(
-            sorted(attached_loggers)
-        )
-
-        return existing_handler
-
-    file_handler = logging.FileHandler(
+    handler = logging.FileHandler(
         log_path,
         mode=mode,
         encoding="utf-8",
     )
 
-    file_handler.setLevel(
-        _coerce_level(level)
-    )
+    handler.setLevel(_coerce_level(level))
 
-    file_handler.setFormatter(
+    handler.setFormatter(
         logging.Formatter(
             DEFAULT_FILE_FORMAT,
             datefmt=DEFAULT_DATE_FORMAT,
         )
     )
 
-    file_handler._earthml_managed = True
-    file_handler._earthml_file_path = resolved_path
-    file_handler._earthml_external_loggers = tuple(
-        dict.fromkeys(external_loggers)
-    )
+    handler._earthml_managed = True
 
-    raw_logger.addHandler(file_handler)
+    raw_logger.addHandler(handler)
 
-    for logger_name in file_handler._earthml_external_loggers:
-        external_logger = logging.getLogger(logger_name)
-
-        _attach_handler(
-            external_logger,
-            file_handler,
-        )
-
-    return file_handler
-
-
-def attach_file_handler(
-    handler: logging.FileHandler,
-    *logger_names: str,
-) -> None:
-    """
-    Attach an existing EarthML file handler to additional logger
-    hierarchies.
-
-    Example
-    -------
-    attach_file_handler(
-        file_handler,
-        "lightning.pytorch",
-    )
-    """
-    attached_loggers = set(
-        getattr(
-            handler,
-            "_earthml_external_loggers",
-            (),
-        )
-    )
-
-    for logger_name in logger_names:
-        logger = logging.getLogger(logger_name)
-
-        _attach_handler(
-            logger,
-            handler,
-        )
-
-        attached_loggers.add(logger_name)
-
-    handler._earthml_external_loggers = tuple(
-        sorted(attached_loggers)
-    )
-
-
-def detach_file_handler(
-    handler: logging.FileHandler,
-    *logger_names: str,
-) -> None:
-    """
-    Detach an existing file handler from selected external loggers.
-
-    The handler itself remains open.
-    """
-    attached_loggers = set(
-        getattr(
-            handler,
-            "_earthml_external_loggers",
-            (),
-        )
-    )
-
-    for logger_name in logger_names:
-        logger = logging.getLogger(logger_name)
-
-        _detach_handler(
-            logger,
-            handler,
-        )
-
-        attached_loggers.discard(logger_name)
-
-    handler._earthml_external_loggers = tuple(
-        sorted(attached_loggers)
-    )
+    return handler
 
 
 def remove_file_handler(
     logger: EarthMLLogger | logging.Logger,
     handler: logging.FileHandler,
 ) -> None:
-    """
-    Remove and close an experiment file handler.
 
-    Any external logger hierarchies attached through add_file_handler()
-    or attach_file_handler() are detached automatically before the
-    handler is closed.
-    """
     raw_logger = _unwrap_logger(logger)
 
-    external_loggers = tuple(
-        getattr(
-            handler,
-            "_earthml_external_loggers",
-            (),
-        )
-    )
-
-    for logger_name in external_loggers:
-        external_logger = logging.getLogger(logger_name)
-
-        _detach_handler(
-            external_logger,
-            handler,
-        )
-
-    _detach_handler(
-        raw_logger,
-        handler,
-    )
-
+    raw_logger.removeHandler(handler)
     handler.close()
 
 # ==========================================================
@@ -675,123 +565,39 @@ def get_execution_id() -> str:
 
     return _EXECUTION_ID
 
-def link_job_log(
+
+def link_execution_log(
     directory: str | Path,
-) -> Path | None:
-    """Link the scheduler job log into the application log directory."""
-    job_log = os.environ.get("EARTHML_JOB_LOG")
+    source: str | Path,
+) -> Path:
+    """Link the canonical execution log into another directory."""
 
-    if not job_log:
-        return None
-
-    source = Path(job_log).resolve()
+    source = Path(source).resolve()
 
     if not source.is_file():
-        return None
+        raise FileNotFoundError(source)
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
 
     link = directory / source.name
 
-    if link.is_symlink() and link.resolve() == source:
-        return link
+    if link == source:
+        return source
 
-    if link.exists() or link.is_symlink():
-        raise FileExistsError(
-            f"Cannot create job log link: {link}"
-        )
+    try:
+        link.symlink_to(source)
 
-    link.symlink_to(source)
+    except FileExistsError:
+        if not (
+            link.is_symlink()
+            and link.resolve() == source
+        ):
+            raise FileExistsError(
+                f"Cannot create execution log link: {link}"
+            )
 
     return link
-
-# ==========================================================
-# Python stream capture
-# ==========================================================
-
-class _TeeStream:
-    def __init__(
-        self,
-        stream: TextIO,
-        log_stream: TextIO,
-        lock: threading.RLock,
-    ) -> None:
-        self._stream = stream
-        self._log_stream = log_stream
-        self._lock = lock
-
-    def write(self, text: str) -> int:
-        with self._lock:
-            self._stream.write(text)
-            self._log_stream.write(text)
-            self._log_stream.flush()
-
-        return len(text)
-
-    def flush(self) -> None:
-        with self._lock:
-            self._stream.flush()
-            self._log_stream.flush()
-
-    def isatty(self) -> bool:
-        return self._stream.isatty()
-
-    def fileno(self) -> int:
-        return self._stream.fileno()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._stream, name)
-
-
-@contextmanager
-def capture_output(
-    log_file: str | Path,
-    *,
-    mode: str = "a",
-) -> Iterator[None]:
-    """Duplicate Python stdout/stderr to a text file.
-
-    Process-global stream redirection; not safe for concurrent scopes.
-    Native file-descriptor writes and child processes are not guaranteed
-    to be captured. Use an outer job transcript for those outputs.
-    """
-    log_path = Path(log_file)
-
-    log_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    stdout = sys.stdout
-    stderr = sys.stderr
-
-    lock = threading.RLock()
-
-    with log_path.open(
-        mode=mode,
-        encoding="utf-8",
-        buffering=1,
-    ) as log_stream:
-        sys.stdout = _TeeStream(
-            stdout,
-            log_stream,
-            lock,
-        )
-
-        sys.stderr = _TeeStream(
-            stderr,
-            log_stream,
-            lock,
-        )
-
-        try:
-            yield
-
-        finally:
-            sys.stdout = stdout
-            sys.stderr = stderr
-            log_stream.flush()
 
 # ==========================================================
 # Scoped logging
@@ -802,25 +608,18 @@ def file_logging(
     logger: EarthMLLogger | logging.Logger,
     log_file: str | Path,
     *,
-    level: int | str = logging.DEBUG,
+    level: int | str = logging.INFO,
     mode: str = "a",
-    external_loggers: Iterable[str] = DEFAULT_EXTERNAL_LOGGERS,
 ) -> Iterator[logging.FileHandler]:
-    raw_logger = _unwrap_logger(logger)
 
-    existing_handlers = {
-        handler: set(
-            getattr(handler, "_earthml_external_loggers", ())
-        )
-        for handler in raw_logger.handlers
-    }
+    raw_logger = _unwrap_logger(logger)
+    existing_handlers = set(raw_logger.handlers)
 
     handler = add_file_handler(
         logger,
         log_file,
         level=level,
         mode=mode,
-        external_loggers=external_loggers,
     )
 
     owns_handler = handler not in existing_handlers
@@ -831,15 +630,6 @@ def file_logging(
     finally:
         if owns_handler:
             remove_file_handler(logger, handler)
-        else:
-            added_loggers = set(
-                getattr(handler, "_earthml_external_loggers", ())
-            ) - existing_handlers[handler]
-
-            # The owning logger must remain attached.
-            added_loggers.discard(raw_logger.name)
-
-            detach_file_handler(handler, *added_loggers)
 
 
 @contextmanager
@@ -848,61 +638,127 @@ def logging_scope(
     directory: str | Path,
     *,
     name: str = "run",
-    level: int | str = logging.DEBUG,
-    cumulative: bool = True,
-    execution_specific: bool = True,
-    capture_streams: bool = False,
+    level: int | str | None = None,
     external_loggers: Iterable[str] = DEFAULT_EXTERNAL_LOGGERS,
 ) -> Iterator[None]:
-    """Keep cumulative and execution-specific logs active within a scope.
-
-    Nested scopes are intended for sequential use in the same process.
-    Raw Python stream output is optional and stored separately.
     """
-    external_loggers = tuple(external_loggers)
-    directory = Path(directory)
+    Maintain one canonical log per execution.
 
-    directory.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    The outermost scope owns the execution log.
+    Nested scopes link to the same log.
 
-    execution_id = get_execution_id()
+    When EARTHML_JOB_LOG is defined, the shell owns
+    the transcript and Python does not duplicate it.
+    """
+
+    global _ACTIVE_LOG_PATH
+
+    raw_logger = _unwrap_logger(logger)
+    directory = Path(directory).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+
+    # ----------------------------------------------------------
+    # Nested scope
+    # ----------------------------------------------------------
+
+    if _ACTIVE_LOG_PATH is not None:
+        link_execution_log(directory, _ACTIVE_LOG_PATH)
+        yield
+        return
+
+    # ----------------------------------------------------------
+    # Outermost scope
+    # ----------------------------------------------------------
+
+    external_log = os.environ.get("EARTHML_JOB_LOG")
+
+    if level is None:
+        level = raw_logger.getEffectiveLevel()
 
     with ExitStack() as stack:
-        if cumulative:
+
+        if external_log:
+            # The scheduler shell already captures stdout/stderr.
+            log_path = Path(external_log).resolve()
+
+            link_execution_log(directory, log_path)
+
+        else:
+            # Local execution: one persistent structured log.
+            log_path = (
+                directory
+                / f"{name}_{get_execution_id()}.log"
+            )
+
             stack.enter_context(
                 file_logging(
                     logger,
-                    directory / f"{name}.log",
+                    log_path,
                     level=level,
-                    external_loggers=external_loggers,
                 )
             )
 
-        if execution_specific:
-            stack.enter_context(
-                file_logging(
-                    logger,
-                    directory / f"{name}_{execution_id}.log",
-                    level=level,
-                    external_loggers=external_loggers,
-                )
+        stack.enter_context(
+            route_external_loggers(
+                logger,
+                external_loggers,
             )
+        )
 
-        if capture_streams:
-            stack.enter_context(
-                capture_output(
-                    directory / f"{name}_{execution_id}.out",
-                )
-            )
+        _ACTIVE_LOG_PATH = log_path
 
         try:
             yield
 
         except BaseException:
-            _unwrap_logger(logger).exception(
-                "%s execution interrupted or failed",
-                name,
-            )
+            # For scheduler jobs, the unhandled Python traceback
+            # is already captured by the shell.
+            if not external_log:
+                raw_logger.exception(
+                    "%s execution interrupted or failed",
+                    name,
+                )
+
             raise
+
+        finally:
+            _ACTIVE_LOG_PATH = None
+
+
+@contextmanager
+def route_external_loggers(
+    logger: EarthMLLogger | logging.Logger,
+    logger_names: Iterable[str],
+) -> Iterator[None]:
+
+    raw_logger = _unwrap_logger(logger)
+
+    handlers = list(raw_logger.handlers)
+    saved = {}
+
+    try:
+        for name in dict.fromkeys(logger_names):
+            external = logging.getLogger(name)
+
+            if external is raw_logger:
+                continue
+
+            saved[external] = (
+                list(external.handlers),
+                external.level,
+                external.propagate,
+            )
+
+            external.handlers = handlers.copy()
+            external.setLevel(raw_logger.level)
+            external.propagate = False
+
+        yield
+
+    finally:
+        for external, state in saved.items():
+            handlers, level, propagate = state
+
+            external.handlers = handlers
+            external.setLevel(level)
+            external.propagate = propagate
