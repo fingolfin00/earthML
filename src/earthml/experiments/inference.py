@@ -1,4 +1,5 @@
 from typing import Literal, Mapping, Sequence
+from collections.abc import Iterator
 from dataclasses import asdict
 
 from functools import partial
@@ -519,21 +520,41 @@ def _remove_prediction_store(path: Path) -> None:
     elif path.exists():
         shutil.rmtree(path)
 
+
+def iter_intermediate_prediction_stores(
+    s: Settings,
+) -> Iterator[Path]:
+    """Yield all intermediate prediction stores for a configuration."""
+
+    for spec in experiment_specs(s):
+        for member in experiment_members(s):
+            artifacts = ExperimentArtifacts(
+                s,
+                spec.name,
+                member,
+            )
+
+            yield from artifacts.intermediate_prediction_stores
+
+def intermediate_predictions_exist(s: Settings) -> bool:
+    """Check whether intermediate prediction cleanup is required."""
+
+    return any(
+        path.exists() or path.is_symlink()
+        for path in iter_intermediate_prediction_stores(s)
+    )
+
+
 def _remove_intermediate_predictions(
     s: Settings,
 ) -> None:
     logger = get_logger()
     removed = 0
 
-    for spec in experiment_specs(s):
-        for member in experiment_members(s):
-            artifacts = ExperimentArtifacts(s, spec.name, member)
-
-            for path in artifacts.prediction_stores:
-                for store in (path, normalized_prediction_store(path)):
-                    if store.exists() or store.is_symlink():
-                        _remove_prediction_store(store)
-                        removed += 1
+    for store in iter_intermediate_prediction_stores(s):
+        if store.exists() or store.is_symlink():
+            _remove_prediction_store(store)
+            removed += 1
 
     logger.info(
         "Removed %d intermediate prediction stores",

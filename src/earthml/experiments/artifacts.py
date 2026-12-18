@@ -93,6 +93,17 @@ class ExperimentArtifacts:
         )
 
     @property
+    def intermediate_prediction_stores(self) -> tuple[Path, ...]:
+        return tuple(
+            store
+            for path in self.prediction_stores
+            for store in (
+                path,
+                normalized_prediction_store(path),
+            )
+        )
+
+    @property
     def training_artifacts(self) -> tuple[Path, ...]:
         return (self.weights, self.last_checkpoint, self.normalize_input, self.normalize_target)
 

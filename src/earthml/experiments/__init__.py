@@ -38,9 +38,18 @@ from .inference import (
     test_predictions,
     load_normalizers,
     standard_inference_complete,
+    consolidation_is_complete,
+    intermediate_predictions_exist,
     consolidate_setting,
 )
-from .consolidation import combine_predictions, consolidate_predictions
+from .consolidation import (
+    combine_predictions,
+    consolidate_predictions,
+)
+from .completion import (
+    ExperimentCompletion,
+    inspect_completion,
+)
 
 
 __all__ = [
@@ -94,4 +103,10 @@ __all__ = [
     "consolidate_setting",
     "combine_predictions",
     "consolidate_predictions",
+
+    # Completion inspection
+    "ExperimentCompletion",
+    "inspect_completion",
+    "consolidation_is_complete",
+    "intermediate_predictions_exist",
 ]
