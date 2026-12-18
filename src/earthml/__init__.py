@@ -89,6 +89,7 @@ if TYPE_CHECKING:
         # Callbacks and modules
         RichEarlyStopping,
         LearningRateChangePrinter,
+        EpochLoggingCallback,
         SplitDataModule,
         SingleMonthBatchSampler,
 
@@ -296,6 +297,7 @@ __all__ = [
     # Callbacks and modules
     "RichEarlyStopping",
     "LearningRateChangePrinter",
+    "EpochLoggingCallback",
     "SplitDataModule",
     "SingleMonthBatchSampler",
 
@@ -496,6 +498,7 @@ _EXPORTS = {
     # Callbacks and modules
     "RichEarlyStopping": (".neural", "RichEarlyStopping"),
     "LearningRateChangePrinter": (".neural", "LearningRateChangePrinter"),
+    "EpochLoggingCallback": (".neural", "EpochLoggingCallback"),
     "SplitDataModule": (".neural", "SplitDataModule"),
     "SingleMonthBatchSampler": (".neural", "SingleMonthBatchSampler"),
 

@@ -1,6 +1,7 @@
 from .module import (
     RichEarlyStopping,
     LearningRateChangePrinter,
+    EpochLoggingCallback,
     EarthMLLightningModule,
     SplitDataModule,
     SingleMonthBatchSampler,
@@ -79,6 +80,7 @@ __all__ = [
     # Callbacks
     "RichEarlyStopping",
     "LearningRateChangePrinter",
+    "EpochLoggingCallback",
     # Modules
     "EarthMLLightningModule",
     "SplitDataModule",

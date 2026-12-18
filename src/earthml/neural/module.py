@@ -1,6 +1,8 @@
 from typing import Literal
 from collections.abc import Iterator
 
+from time import perf_counter
+
 import numpy as np
 
 import torch
@@ -133,6 +135,71 @@ class LearningRateChangePrinter(Callback):
             )
 
         self.previous_lr = current_lr
+
+class EpochLoggingCallback(Callback):
+    """Report one compact summary per completed training epoch"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._epoch_start: float | None = None
+
+    def on_train_epoch_start(
+        self,
+        trainer: L.Trainer,
+        pl_module: L.LightningModule,
+    ) -> None:
+        self._epoch_start = perf_counter()
+
+    @staticmethod
+    def _format_metric(
+        value,
+        format_spec: str = ".4f",
+    ) -> str:
+        if value is None:
+            return "n/a"
+
+        return format(float(value), format_spec)
+
+    def on_train_epoch_end(
+        self,
+        trainer: L.Trainer,
+        pl_module: L.LightningModule,
+    ) -> None:
+
+        if not trainer.is_global_zero:
+            return
+
+        metrics = trainer.callback_metrics
+
+        train_loss = self._format_metric(
+            metrics.get("train_loss_epoch")
+        )
+
+        val_loss = self._format_metric(
+            metrics.get("val_loss")
+        )
+
+        lr = self._format_metric(
+            trainer.optimizers[0].param_groups[0]["lr"],
+            ".3e",
+        )
+
+        elapsed = (
+            perf_counter() - self._epoch_start
+            if self._epoch_start is not None
+            else 0.0
+        )
+
+        logger.info(
+            "Epoch %03d/%03d | "
+            "train=%s | val=%s | lr=%s | %.1fs",
+            trainer.current_epoch + 1,
+            trainer.max_epochs,
+            train_loss,
+            val_loss,
+            lr,
+            elapsed,
+        )
 
 # ------------------------------------------------------
 # Module
