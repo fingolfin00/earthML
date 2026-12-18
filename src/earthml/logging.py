@@ -491,23 +491,31 @@ def configure_logging(
             )
         )
 
-    console_handler = RichHandler(
-        console=console,
-        markup=console_markup,
-        rich_tracebacks=interactive,
-        show_time=not interactive if show_time is None else show_time,
-        show_level=not interactive if show_level is None else show_level,
-        show_path=show_path,
-    )
+    if interactive:
+        console_handler = RichHandler(
+            console=console or _SHARED_CONSOLE,
+            markup=console_markup,
+            rich_tracebacks=True,
+            show_time=False if show_time is None else show_time,
+            show_level=False if show_level is None else show_level,
+            show_path=show_path,
+        )
 
-    console_handler.setLevel(console_level)
+        console_handler.setFormatter(
+            logging.Formatter(DEFAULT_LOG_FORMAT)
+        )
+
+    else:
+        console_handler = logging.StreamHandler(sys.stderr)
 
     console_handler.setFormatter(
         logging.Formatter(
-            DEFAULT_LOG_FORMAT,
+            DEFAULT_FILE_FORMAT,
             datefmt=DEFAULT_DATE_FORMAT,
         )
     )
+
+    console_handler.setLevel(console_level)
 
     console_handler._earthml_managed = True
 
