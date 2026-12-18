@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 
 import gc
+import json
 import shutil
 
 import torch
@@ -418,6 +419,75 @@ def standard_inference_complete(
     return all(path.is_dir() for path in stores)
 
 
+def _consolidation_manifest(
+    s: Settings,
+    options: InferenceSettings,
+) -> dict:
+    """Describe the current configuration and its expected consolidated outputs"""
+    tasks = {}
+
+    for spec in experiment_specs(s):
+        for member in experiment_members(s):
+            marker = inference_marker(s, spec.name, member)
+            signature = _standard_signature(s, spec.name, member, options)
+
+            if (
+                not training_is_complete(s, spec.name, member)
+                or marker.read_text() != signature
+            ):
+                raise ValueError(f"Invalid inference signature: {marker}")
+
+            tasks[marker.relative_to(s.exp_dir).as_posix()] = signature
+
+    suffixes = ["corrected"]
+    if options.save_normalized_fields:
+        suffixes.append("normalized")
+
+    outputs = [
+        f"{partition}_{suffix}.zarr"
+        for partition, records in prediction_records(s).items()
+        if records
+        for suffix in suffixes
+    ]
+
+    if not tasks or not outputs:
+        raise ValueError("No tasks or outputs to consolidate")
+
+    return {
+        "version": 1,
+        "config_hash": s.config_hash,
+        "tasks": tasks,
+        "outputs": sorted(outputs),
+    }
+
+
+def consolidation_is_complete(
+    s: Settings,
+    options: InferenceSettings,
+) -> bool:
+    """Check consolidated outputs without requiring intermediate stores.
+
+    Caller must hold a configuration lease. A shared lease allows other
+    task writers, so this is a snapshot, not a guarantee of future validity.
+    """
+    marker = consolidation_marker(s)
+
+    try:
+        saved = marker.read_text()
+        expected = _consolidation_manifest(s, options)
+
+        return (
+            json.loads(saved) == expected
+            and all(
+                (s.output_dir / name).is_dir()
+                for name in expected["outputs"]
+            )
+            and marker.read_text() == saved
+        )
+    except (FileNotFoundError, ValueError):
+        return False
+
+
 def _remove_prediction_store(path: Path) -> None:
     """
     Remove a known generated prediction store without following symlinks.
@@ -646,13 +716,19 @@ def infer_standard_setting(
                     and standard_inference_complete(s, name, member, options)
                 )
 
-            run_experiments(
-                s,
-                task_keys=task_keys,
-                is_complete=is_complete,
-                process=partial(_core_inference, options=options),
-                compute_climatologies=options.save_normalized_fields,
-            )
+            if (
+                not options.force_inference
+                and consolidation_is_complete(s, options)
+            ):
+                logger.info("Consolidated predictions already complete: %s", s.output_name)
+            else:
+                run_experiments(
+                    s,
+                    task_keys=task_keys,
+                    is_complete=is_complete,
+                    process=partial(_core_inference, options=options),
+                    compute_climatologies=options.save_normalized_fields,
+                )
         if consolidate:
             consolidate_setting(s, options=options)
 
@@ -671,6 +747,12 @@ def consolidate_setting(
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         with configuration_scope(s, exclusive=True):
+            if consolidation_is_complete(s, options):
+                logger.info("Consolidated predictions already complete: %s", s.output_name)
+                if options.remove_intermediate_predictions:
+                    _remove_intermediate_predictions(s)
+                return
+
             consolidation_marker(s).unlink(missing_ok=True)
 
             for spec in experiment_specs(s):
@@ -716,7 +798,15 @@ def consolidate_setting(
                         output_suffix="normalized",
                     )
 
-            atomic_write_text(consolidation_marker(s), "")
+            manifest = _consolidation_manifest(s, options)
+            for name in manifest["outputs"]:
+                if not (s.output_dir / name).is_dir():
+                    raise RuntimeError(f"Missing consolidated output: {name}")
+
+            atomic_write_text(
+                consolidation_marker(s),
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            )
 
             logger.print(
                 f"[green]Consolidation completed: {s.output_name}[/green]"
