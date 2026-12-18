@@ -194,44 +194,47 @@ class EarthMLLogger:
         console: bool = True,
     ) -> None:
         """
-        Print values like built-in print(), while also saving plain text
-        to non-Rich handlers such as experiment log files.
+        Render values to the console and persistent log handlers.
         """
         log_level = _coerce_level(level)
 
         if not self._logger.isEnabledFor(log_level):
             return
 
-        has_rich_handler = False
-        rich_handlers: list[RichHandler] = []
+        handlers = list(
+            _iter_effective_handlers(self._logger)
+        )
+
         other_handlers: list[logging.Handler] = []
 
-        for handler in _iter_effective_handlers(self._logger):
-            if isinstance(handler, RichHandler):
-                has_rich_handler = True
-
+        for handler in handlers:
             if handler.level > log_level:
                 continue
 
             if isinstance(handler, RichHandler):
-                rich_handlers.append(handler)
-            else:
-                other_handlers.append(handler)
-
-        if console:
-            if rich_handlers:
-                for handler in rich_handlers:
+                if console:
                     handler.console.print(
                         *args,
                         sep=sep,
                         end=end,
                     )
-            elif not has_rich_handler:
-                _SHARED_CONSOLE.print(
-                    *args,
-                    sep=sep,
-                    end=end,
-                )
+
+            elif isinstance(handler, logging.FileHandler):
+                other_handlers.append(handler)
+
+            elif isinstance(handler, logging.StreamHandler):
+                if console:
+                    other_handlers.append(handler)
+
+            else:
+                other_handlers.append(handler)
+
+        if console and not handlers:
+            _SHARED_CONSOLE.print(
+                *args,
+                sep=sep,
+                end=end,
+            )
 
         if not other_handlers:
             return
@@ -479,18 +482,6 @@ def configure_logging(
 
     _remove_managed_handlers(logger)
 
-    if console is None:
-        console = (
-            _SHARED_CONSOLE
-            if interactive
-            else Console(
-                stderr=True,
-                force_terminal=False,
-                color_system=None,
-                width=120,
-            )
-        )
-
     if interactive:
         console_handler = RichHandler(
             console=console or _SHARED_CONSOLE,
@@ -508,15 +499,14 @@ def configure_logging(
     else:
         console_handler = logging.StreamHandler(sys.stderr)
 
-    console_handler.setFormatter(
-        logging.Formatter(
-            DEFAULT_FILE_FORMAT,
-            datefmt=DEFAULT_DATE_FORMAT,
+        console_handler.setFormatter(
+            logging.Formatter(
+                DEFAULT_FILE_FORMAT,
+                datefmt=DEFAULT_DATE_FORMAT,
+            )
         )
-    )
 
     console_handler.setLevel(console_level)
-
     console_handler._earthml_managed = True
 
     logger.addHandler(console_handler)
