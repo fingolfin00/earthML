@@ -27,7 +27,6 @@ class ExecutionSettings(RuntimeSettings):
     dry_run: bool = False
     profiling_mode: ProfilingMode = "off"
     log_every_n_steps: int = 1
-    debug_month_sampler: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()

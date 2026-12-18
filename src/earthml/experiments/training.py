@@ -33,6 +33,7 @@ from ..logging import (
     get_logger,
     get_logging_mode,
     interactive_logging,
+    diagnostic_enabled,
 )
 from ..profiling import TrainingProfiler
 
@@ -386,17 +387,15 @@ def _core_train(
                 train_datamodule.val_dataset.transform_y = normalize_target
 
             # ----------------------------------------------------------
-            # Debug info
+            # Training diagnostics
             # ----------------------------------------------------------
 
-            # Normalization diagnostics
-            if get_logging_mode() == "debug":
+            if diagnostic_enabled("normalization"):
                 print_normalization_diagnostics(
                     train_datamodule.train_dataset,
                 )
 
-            # Temporal composition of training batches
-            if execution.debug_month_sampler:
+            if diagnostic_enabled("month_sampler"):
                 print_month_sampler_diagnostics(
                     train_datamodule,
                 )
@@ -416,10 +415,7 @@ def _core_train(
                 device=device,
                 leadtime=leadtime,
                 execution=execution,
-                normalization_name=type(normalize_input).__name__,
                 normalize_input=normalize_input,
-                dry_run=execution.dry_run,
-                force_retrain=execution.force_retrain,
                 exp_name=exp_name,
                 weights_dir=weights_dir,
                 checkpoints_dir=checkpoints_dir,
