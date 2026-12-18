@@ -549,7 +549,6 @@ def _core_inference(
         logger,
         artifacts.logs,
         name=f"inference_run{suffix}",
-        capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         logger.print(f"Inference {exp_ratio[0]}/{exp_ratio[1]}: {exp_name}{suffix}")
@@ -697,8 +696,6 @@ def infer_standard_setting(
         logger,
         s.exp_dir / "logs",
         name="inference",
-        cumulative=False,
-        capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         logger.info("Inference settings: %s", asdict(options))
@@ -742,8 +739,9 @@ def consolidate_setting(
     logger = get_logger()
 
     with logging_scope(
-        logger, s.exp_dir / "logs", name="consolidation",
-        cumulative=False, capture_streams=True,
+        logger,
+        s.exp_dir / "logs",
+        name="consolidation",
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         with configuration_scope(s, exclusive=True):

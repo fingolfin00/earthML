@@ -86,8 +86,6 @@ def train(
         logger,
         s.exp_dir / "logs",
         name="experiment",
-        cumulative=False,
-        capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         logger.print("=" * 80)
@@ -148,14 +146,11 @@ def _core_train(
         logger,
         artifacts.logs,
         name=f"run{suffix}",
-        capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         # ----------------------------------------------------------
         # Startup
         # ----------------------------------------------------------
-
-        logger.info("Execution settings: %s", asdict(execution))
 
         # Neural ensemble setup
         member_seed = (
