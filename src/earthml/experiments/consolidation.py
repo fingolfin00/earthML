@@ -1,23 +1,17 @@
+import contextlib
+import gc
 from pathlib import Path
 from typing import Literal
-
-import gc
 
 import numpy as np
 import xarray as xr
 
-from ..base import (
-    Settings,
-    open_zarr,
-    safe_chunk_spec,
-    save_zarr,
-)
-from ..neural import NeuralMember
-from ..logging import get_logger
+from earthml.base import Settings, open_zarr, safe_chunk_spec, save_zarr
+from earthml.logging import get_logger
+from earthml.neural import NeuralMember
 
-from .orchestration import experiment_specs, experiment_members
 from .artifacts import experiment_stores
-
+from .orchestration import experiment_members, experiment_specs
 
 PredictionRecord = tuple[int | float, int | None, str, NeuralMember | None, Path]
 
@@ -54,9 +48,7 @@ def add_or_set_leadtime(
             raise ValueError(f"Expected one leadtime in saved prediction, got {ds.sizes['leadtime']}")
 
     # If leadtime exists only as a scalar coordinate or variable, remove it
-    if "leadtime" in ds.coords:
-        ds = ds.drop_vars("leadtime")
-    elif "leadtime" in ds.data_vars:
+    if "leadtime" in ds.coords or "leadtime" in ds.data_vars:
         ds = ds.drop_vars("leadtime")
 
     return ds.expand_dims(leadtime=[lt])
@@ -297,10 +289,8 @@ def consolidate_predictions(
     )
 
     for ds in leadtime_datasets:
-        try:
+        with contextlib.suppress(Exception):
             ds.close()
-        except Exception:
-            pass
 
     del leadtime_datasets, combined_preds
     gc.collect()
@@ -345,7 +335,5 @@ def combine_predictions(
 
     finally:
         for ds in datasets:
-            try:
+            with contextlib.suppress(Exception):
                 ds.close()
-            except Exception:
-                pass

@@ -1,11 +1,8 @@
-from typing import Literal, Optional, Tuple
-import math
 
 import torch
 from torch import nn
-import torch.nn.functional as F
 
-from ..metrics import expand_mask_to
+from earthml.neural.metrics import expand_mask_to
 
 
 # -------------------------
@@ -44,7 +41,7 @@ class EmpiricalCRPSLoss(nn.Module):
         self,
         num_realizations: int,
         packed_dim: int = 1,
-        latitudes: Optional[torch.Tensor] = None,
+        latitudes: torch.Tensor | None = None,
         eps: float = 1e-12,
         fair: bool = False,
     ):
@@ -82,7 +79,7 @@ class EmpiricalCRPSLoss(nn.Module):
             )
 
         base = D // R
-        new_shape = x.shape[:pdim] + (base, R) + x.shape[pdim + 1:]
+        new_shape = (*x.shape[:pdim], base, R, *x.shape[pdim + 1:])
         return x.reshape(new_shape)
 
     def _build_lat_weights(self, y_base: torch.Tensor) -> torch.Tensor:
@@ -108,10 +105,7 @@ class EmpiricalCRPSLoss(nn.Module):
             raise ValueError(f"latitudes length {lat.numel()} != H {H}")
 
         w_lat = torch.cos(torch.deg2rad(lat))
-        if y_base.ndim == 4:
-            w = w_lat.view(1, 1, H, 1)
-        else:
-            w = w_lat.view(1, 1, 1, H, 1)
+        w = w_lat.view(1, 1, H, 1) if y_base.ndim == 4 else w_lat.view(1, 1, 1, H, 1)
 
         return w.expand_as(y_base)
 
@@ -119,7 +113,7 @@ class EmpiricalCRPSLoss(nn.Module):
         self,
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
-        mask: Optional[torch.Tensor] = None,
+        mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
             raise ValueError(
@@ -163,10 +157,7 @@ class EmpiricalCRPSLoss(nn.Module):
                 pred_g.select(rdim, i).unsqueeze(rdim) - pred_g.narrow(rdim, i + 1, R - i - 1)
             ).sum(dim=rdim)
 
-        if self.fair:
-            term_ens = spread / (R * (R - 1))
-        else:
-            term_ens = spread / (R * R)
+        term_ens = spread / (R * (R - 1)) if self.fair else spread / (R * R)
 
         crps_pointwise = term_obs - term_ens  # shape = y_base.shape
 

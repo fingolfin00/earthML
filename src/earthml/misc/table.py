@@ -103,7 +103,7 @@ class Table:
 
         if has_inner_dicts and rowheads and not twocols:
             self.table.add_column(params_name, style="magenta")
-            for k in data.keys():
+            for k in data:
                 self.table.add_column(str(k), style="cyan")
 
             row = {}

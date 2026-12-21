@@ -1,10 +1,10 @@
-from typing import Sequence, Literal
+from collections.abc import Sequence
+from typing import Literal
 
 import cf_xarray
 import xarray as xr
 
-from ..base import Dims
-
+from earthml.base import Dims
 
 # Constants
 DIM_NAMES = {
@@ -32,10 +32,9 @@ class EarthMLGuess:
             try:
                 if name_type == "dim":
                     return ds.cf.indexes[cf_name].name
-                elif name_type == "coord":
+                if name_type == "coord":
                     return ds.cf.coords[cf_name].name
-                else:
-                    return ds.cf.data_vars[cf_name].name
+                return ds.cf.data_vars[cf_name].name
             except (KeyError, AttributeError, ValueError):
                 pass
 
@@ -50,7 +49,7 @@ class EarthMLGuess:
             name_ds = ds.data_vars
 
         # Try explicit fallback names
-        fallback_names = list(fallback_names or []) + [cf_name]
+        fallback_names = [*list(fallback_names or []), cf_name]
 
         for name in fallback_names:
             if name in name_ds:

@@ -1,14 +1,15 @@
-from typing import Literal, Optional, Tuple
 import math
 
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 
+from earthml.neural.metrics import expand_mask_to
 
 # -------------------------
 # GaussianNLLFromLogits
 # -------------------------
+
 class GaussianNLLFromLogits(nn.Module):
     """
     Computes Gaussian NLL from logits (mu, raw_var) with optional mask:
@@ -16,11 +17,16 @@ class GaussianNLLFromLogits(nn.Module):
       - if pred is tensor with 2*C channels, split into mu and raw_var -> var = softplus(raw_var)+eps
     Masking: compute elementwise NLL, zero invalid positions, then average over valid pixels.
     """
-    def __init__(self, eps: float = 1e-6):
+    def __init__(self, eps: float = 1e-6) -> None:
         super().__init__()
         self.eps = float(eps)
 
-    def forward(self, pred, target: torch.Tensor, mask: Optional[torch.Tensor] = None):
+    def forward(
+        self,
+        pred: torch.Tensor | tuple[torch.Tensor, torch.Tensor] | list[torch.Tensor],
+        target: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if isinstance(pred, (tuple, list)):
             mu, var = pred
         else:
@@ -38,8 +44,10 @@ class GaussianNLLFromLogits(nn.Module):
         nll_elem = 0.5 * (torch.log(2.0 * math.pi * var) + diff2 / var)
         nll_elem = nll_elem * mask_b.to(dtype=nll_elem.dtype, device=nll_elem.device)
         valid_count = mask_b.to(dtype=nll_elem.dtype, device=nll_elem.device).sum()
+
         if valid_count.item() == 0:
             raise ValueError("GaussianNLLFromLogits: mask has zero valid elements")
+
         valid_count = valid_count.clamp_min(self.eps)
-        loss = nll_elem.sum() / valid_count
-        return loss
+        return nll_elem.sum() / valid_count
+

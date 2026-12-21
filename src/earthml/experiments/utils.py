@@ -1,24 +1,11 @@
 import logging
+
 import torch
-import lightning as L
 
-from ..base import Settings
-from ..neural import XarrayDataset
+from earthml.base import Settings
+from earthml.neural import XarrayDataset
 
-from .artifacts import (
-    training_marker,
-    inference_marker,
-    consolidation_marker,
-    training_is_complete,
-)
-from .execution import resolve_accelerator_and_device
-from .runner import run_experiments
-
-
-LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings") + tuple(
-    name for name in ("lightning.pytorch", "lightning.fabric")
-    if not logging.getLogger(name).propagate
-)
+LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings", *tuple(name for name in ("lightning.pytorch", "lightning.fabric") if not logging.getLogger(name).propagate))
 
 
 def make_net_kwargs(
@@ -114,17 +101,16 @@ def make_net_kwargs(
         "n_channels": n_channels,
         "n_classes": n_classes,
         "longitude_padding": longitude_padding,
-        "zero_init_output": True if s.target_mode in (
+        "zero_init_output": s.target_mode in (
             "residual",
             "residual_realization",
             "anomaly_residual",
             "anomaly_residual_realization",
-        ) else False,
+        ),
     }
 
-    net_kwargs = {
+    return {
         **common_net_kwargs,
         **s.extra_net_kwargs,
     }
 
-    return net_kwargs

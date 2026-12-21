@@ -1,36 +1,35 @@
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
-from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
-import xarray as xr
-
 import torch
+import xarray as xr
 from torch.utils.data import DataLoader
 
-from ..base.definitions import TimeRangeSplit
-from ..base.settings import Settings
-from ..base.datasets import (
+from earthml.base.climatology import select_clim_for_time
+from earthml.base.datasets import (
     open_zarr,
-    save_zarr,
     safe_chunk_spec,
+    save_zarr,
     select_time_range,
 )
-from ..base.fields import Fields
-from ..base.climatology import select_clim_for_time
+from earthml.base.definitions import TimeRangeSplit
+from earthml.base.fields import Fields
+from earthml.base.settings import Settings
 
 from .dataset import XarrayDataset
 from .normalize import (
-    Normalize,
     MonthlyNormalize,
+    Normalize,
+    load_or_fit_normalizers,
     resolve_target_sample_kwargs,
-    load_or_fit_normalizers
 )
 from .preprocessing import (
-    physical_to_target,
     make_leadtime_datasets,
     neural_member_suffix,
+    physical_to_target,
 )
 
 # ==========================================================
@@ -298,11 +297,10 @@ def build_normalized_dataset(
     # Save
     # ------------------------------------------------------
 
-    ds = ds.chunk(
+    return ds.chunk(
         safe_chunk_spec(ds, ref_ds)
     ).unify_chunks()
 
-    return ds
 
 
 def save_normalized_fields(
@@ -904,7 +902,7 @@ def _reconstruct_pred_tensor(
 
     if realization_as_channel:
         # Here N should be time
-        if N != T_out:
+        if T_out != N:
             raise ValueError(f"realization_as_channel=True expects N==T ({N} != {T_out})")
 
         if R_out == 1:
@@ -921,11 +919,11 @@ def _reconstruct_pred_tensor(
     else:
         # Here realizations are flattened into N if R_out>1, else N is time
         if R_out == 1:
-            if N != T_out:
+            if T_out != N:
                 raise ValueError(f"deterministic expects N==T ({N} != {T_out})")
             x = x.unsqueeze(1)  # (C,1,T,H,W)
         else:
-            if N != T_out * R_out:
+            if T_out * R_out != N:
                 raise ValueError(f"ensemble expects N==T*R ({N} != {T_out*R_out})")
             # time-major flatten (t slow, r fast): (C,N,H,W)->(C,T,R,H,W)->(C,R,T,H,W)
             x = x.unflatten(1, (T_out, R_out)).permute(0, 2, 1, 3, 4).contiguous()
@@ -1043,7 +1041,7 @@ def convert_to_xarray(
     if rdim not in meta_ds.dims:
         data_vars = data_vars.squeeze(1)  # (C,T,H,W)
 
-    pred_ds_raw = xr.Dataset(
+    return xr.Dataset(
         {
             var: (dims, data_vars[i].cpu().numpy())
             for i, var in enumerate(var_list)
@@ -1052,7 +1050,6 @@ def convert_to_xarray(
         attrs=meta_ds.attrs,
     )
 
-    return pred_ds_raw
 
 
 def convert_to_tensor(
@@ -1142,7 +1139,7 @@ def convert_to_tensor(
 
     C, T, R, H, W = values.shape
 
-    if T != T_out:
+    if T_out != T:
         raise ValueError(
             f"Prediction time count mismatch: {T} != {T_out}"
         )

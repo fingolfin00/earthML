@@ -1,16 +1,16 @@
-from .registry import get_loss_class, build_loss, list_losses
 from .crps import EmpiricalCRPSLoss
 from .mse import (
-    MaskedMSELoss,
-    GeoMSELoss,
     GeoMaskedMSELoss,
     GeoMaskedMSEMultiScaleLoss,
+    GeoMSELoss,
+    HeteroBiasCorrectionLoss,
+    MaskedMSELoss,
     SpatialCVaRMSELoss,
     SpatialDegradationMSELoss,
     VarNormMaskMSELoss,
-    HeteroBiasCorrectionLoss,
 )
 from .nll import GaussianNLLFromLogits
+from .registry import build_loss, get_loss_class, list_losses
 
 __all__ = [
     "EmpiricalCRPSLoss",

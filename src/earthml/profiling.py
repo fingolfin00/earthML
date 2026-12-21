@@ -1,10 +1,4 @@
-from typing import Any, Literal
-from collections.abc import Mapping, Sequence
-
-from datetime import datetime, timezone
-from pathlib import Path
-from statistics import mean, median
-
+import contextlib
 import csv
 import json
 import os
@@ -13,8 +7,13 @@ import socket
 import subprocess
 import threading
 import time
-import psutil
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from statistics import mean, median
+from typing import Any, Literal
 
+import psutil
 import torch
 from lightning.pytorch import Callback
 from rich.table import Table
@@ -49,7 +48,7 @@ _EPOCH_FIELDS = (
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _stat(rows: Sequence[Mapping[str, Any]], key: str, fn: Any) -> float | None:
@@ -471,10 +470,8 @@ class TrainingProfiler(Callback):
             elif not shutil.which("nvidia-smi"):
                 self._warn("nvidia-smi unavailable; skipping device-wide GPU sampling")
         elif self._device.type == "mps":
-            try:
+            with contextlib.suppress(AttributeError, RuntimeError):
                 self._mps_recommended_gib = torch.mps.recommended_max_memory() / _GIB
-            except (AttributeError, RuntimeError):
-                pass
 
         if psutil is None:
             self._warn("psutil not installed; CPU/RAM samples disabled")
@@ -535,10 +532,8 @@ class TrainingProfiler(Callback):
         except Exception as exc:
             self._warn(f"cannot start operator trace: {exc}")
             if profiler is not None:
-                try:
+                with contextlib.suppress(Exception):
                     profiler.stop()
-                except Exception:
-                    pass
 
     def _stop_trace(self) -> None:
         profiler, self._profiler = self._profiler, None
@@ -552,10 +547,8 @@ class TrainingProfiler(Callback):
             averages = profiler.key_averages()
             table = averages.table(sort_by="self_cpu_time_total", row_limit=40)
             if self._device.type == "cuda":
-                try:
+                with contextlib.suppress(AttributeError, ValueError):
                     table += "\n\n" + averages.table(sort_by="self_device_time_total", row_limit=40)
-                except (AttributeError, ValueError):
-                    pass
 
             self._path("operators", "txt").write_text(table + "\n", encoding="utf-8")
             get_logger().info(

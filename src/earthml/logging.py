@@ -1,14 +1,12 @@
-from typing import Any, Iterable, Literal, get_args
-from collections.abc import Iterator
-
 import logging
 import os
 import socket
 import sys
-
-from contextlib import contextmanager, ExitStack
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Literal, get_args
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -649,14 +647,14 @@ def link_execution_log(
     try:
         link.symlink_to(source)
 
-    except FileExistsError:
+    except FileExistsError as err:
         if not (
             link.is_symlink()
             and link.resolve() == source
         ):
             raise FileExistsError(
                 f"Cannot create execution log link: {link}"
-            )
+            ) from err
 
     return link
 

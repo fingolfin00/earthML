@@ -1,4 +1,3 @@
-from typing import Tuple
 
 import torch
 
@@ -6,9 +5,9 @@ import torch
 def _masked_stats(
     x: torch.Tensor,
     mask: torch.Tensor,
-    reduce_dims: Tuple[int, ...],
+    reduce_dims: tuple[int, ...],
     keepdim: bool = True
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Compute masked sum, sumsq, and count over reduce_dims.
     mask must be the same shape as x.
@@ -24,11 +23,11 @@ def _masked_stats(
 def masked_mean_var(
     x: torch.Tensor,
     mask: torch.Tensor,
-    reduce_dims: Tuple[int, ...],
+    reduce_dims: tuple[int, ...],
     unbiased: bool = False,
     keepdim: bool = True,
     eps: float = 1e-12,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Return (mean, var, count) computed with mask applied.
     Population variance by default (unbiased=False). var >= 0.

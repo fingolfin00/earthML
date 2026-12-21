@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, Sequence, TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import joblib
 import torch
 
-from ..logging import get_logger
-from ..base.definitions import NormalizationMode
+from earthml.base.definitions import NormalizationMode
+from earthml.logging import get_logger
 
 if TYPE_CHECKING:
-    from ..base.settings import Settings
+    from earthml.base.settings import Settings
+
     from .dataset import XarrayDataset, XarraySubset
 
 logger = get_logger(__name__)
@@ -317,7 +319,7 @@ class Normalize:
         *,
         dim: Literal["x", "y"] = "x",
         filepath: str | Path | None = None,
-    ) -> "Normalize":
+    ) -> Normalize:
         data = getattr(dataset, dim)
         mask = getattr(dataset, f"{dim}_mask", None)
 
@@ -531,7 +533,7 @@ class Normalize:
     def load(
         cls,
         filepath: str | Path,
-    ) -> "Normalize":
+    ) -> Normalize:
         loaded = joblib.load(filepath)
 
         if not isinstance(loaded, cls) or not loaded.fitted():
@@ -562,7 +564,7 @@ class MonthlyNormalize(Normalize):
         *,
         dim: str = "x",
         filepath: str | Path | None = None,
-    ) -> "MonthlyNormalize":
+    ) -> MonthlyNormalize:
         data = getattr(dataset, dim)
         mask = getattr(dataset, f"{dim}_mask", None)
 
@@ -918,7 +920,7 @@ def resolve_target_sample_kwargs(
 
 
 def load_or_fit_normalizers(
-    s: "Settings",
+    s: Settings,
     train_dataset: XarrayDataset,
     val_dataset: XarrayDataset | None,
     weights_dir: Path,

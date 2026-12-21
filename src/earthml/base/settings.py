@@ -1,27 +1,24 @@
-from typing import Literal, get_args
-from dataclasses import dataclass, field, fields, asdict
-from copy import deepcopy
-
-from pathlib import Path
-import hashlib, json
-
+import hashlib
+import json
 import math
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Literal, get_args
+
 import pandas as pd
-
 from lightning.fabric.plugins.precision.precision import (
-    _PRECISION_INPUT as TrainerPrecision, # private define, may change in the future
+    _PRECISION_INPUT as TrainerPrecision,  # private define, may change in the future
 )
-
-from .persistence import atomic_write_text
 
 from .definitions import (
-    LeadtimeUnit,
     ClimPeriod,
-    TargetMode,
-    SplitStrategy,
+    LeadtimeUnit,
     NormalizationMode,
+    SplitStrategy,
+    TargetMode,
 )
-
+from .persistence import atomic_write_text
 
 CONFIG_COMPARE_IGNORE = {
     "root_dir",
@@ -1028,7 +1025,7 @@ class Settings:
                 continue
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"{name} must be an integer.")
-            elif value <= 0:
+            if value <= 0:
                 raise ValueError(f"{name} must be positive.")
 
         if not isinstance(self.interpolate_analysis, bool):

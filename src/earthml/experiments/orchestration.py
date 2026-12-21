@@ -1,14 +1,13 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, Literal
-
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path
+from typing import Any, Literal
 
-from ..base import Settings, ClimPeriod
-from ..logging import get_logger
-from ..neural import NeuralMember, make_regional_boxes
+from earthml.base import ClimPeriod, Settings
+from earthml.logging import get_logger
+from earthml.neural import NeuralMember, make_regional_boxes
 
 # ==========================================================
 # Ablation configurations
@@ -126,7 +125,7 @@ def generate_ablation_settings(
 
             for parameter, value in zip(
                 parameters,
-                values,
+                values, strict=False,
             ):
                 s = replace_setting(
                     s,

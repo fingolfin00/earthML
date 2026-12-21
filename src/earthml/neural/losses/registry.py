@@ -1,6 +1,5 @@
 import importlib
-from typing import Any, Type
-
+from typing import Any
 
 _LOSSES: dict[str, str] = {
     "MSELoss"                   : "torch.nn:MSELoss",
@@ -17,7 +16,7 @@ _LOSSES: dict[str, str] = {
 }
 
 
-def get_loss_class(name: str) -> Type[Any]:
+def get_loss_class(name: str) -> type[Any]:
     try:
         target = _LOSSES[name]
     except KeyError as e:

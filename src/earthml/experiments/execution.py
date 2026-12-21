@@ -1,10 +1,10 @@
+import os
 from dataclasses import dataclass
 from typing import Literal
 
-import os
 import torch
 
-from ..profiling import ProfilingMode
+from earthml.profiling import ProfilingMode
 
 
 @dataclass(frozen=True)

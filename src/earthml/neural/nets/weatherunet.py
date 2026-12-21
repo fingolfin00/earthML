@@ -1,12 +1,9 @@
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torchvision.models as models
-from torch.optim.lr_scheduler import ReduceLROnPlateau
-import lightning as L
+from torch import nn
+from torchvision import models
 
-from ...logging import get_logger
-from .. import EarthMLLightningModule
+from earthml.logging import get_logger
+from earthml.neural.module import EarthMLLightningModule
 
 logger = get_logger(__name__)
 
@@ -144,8 +141,7 @@ class WeatherResNetUNet(EarthMLLightningModule):
         """
         # data_size = min(x.shape[-1], x.shape[-2])
         encoder_features = self.encoder(x)
-        output = self.decoder(encoder_features)
-        return output
+        return self.decoder(encoder_features)
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)

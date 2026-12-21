@@ -1,4 +1,4 @@
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import xarray as xr
@@ -33,7 +33,7 @@ def aggregate_leadtime_da(
     xr.DataArray
         Data aggregated over lead-time windows.
     """
-    available = set(int(x) for x in da[leadtime_dim].values)
+    available = {int(x) for x in da[leadtime_dim].values}
 
     out: list[xr.DataArray] = []
     labels: list[str] = []
@@ -63,11 +63,10 @@ def aggregate_leadtime_da(
         combine_attrs="override",
     )
 
-    result = result.assign_coords({
+    return result.assign_coords({
         leadtime_agg_coord: (leadtime_dim, np.asarray(labels, dtype="U")),
     })
 
-    return result
 
 def aggregate_leadtime_ds(
     ds: xr.Dataset,
@@ -94,7 +93,7 @@ def aggregate_leadtime_da_dayweighted(
     leadtime_dim: str = "leadtime",
     leadtime_agg_coord: str = "seasonal_leadtime",
 ) -> xr.DataArray:
-    available = set(int(x) for x in da[leadtime_dim].values)
+    available = {int(x) for x in da[leadtime_dim].values}
 
     out = []
     labels = []
@@ -133,11 +132,10 @@ def aggregate_leadtime_da_dayweighted(
         combine_attrs="override",
     )
 
-    result = result.assign_coords({
+    return result.assign_coords({
         leadtime_agg_coord: (leadtime_dim, np.asarray(labels, dtype="U")),
     })
 
-    return result
 
 def aggregate_leadtime_ds_dayweighted(
     ds: xr.Dataset,

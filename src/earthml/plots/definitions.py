@@ -1,6 +1,6 @@
 from typing import Literal
 
-from ..metrics.definitions import ImprovementUnit
+from earthml.metrics.definitions import ImprovementUnit
 
 ImprovementRepresentation = (
     ImprovementUnit | Literal["improved_percentage"]

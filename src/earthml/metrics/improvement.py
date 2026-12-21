@@ -1,20 +1,20 @@
 import numpy as np
 import xarray as xr
 
-from .definitions import (
-    MetricAgg,
-    ImprovementAgg,
-    ImprovementUnit,
-    ImprovementStatistic,
-)
-from .metrics import average_metric_fields
 from .defaults import (
     METRIC_DIFFERENCE_IMPROVEMENT,
-    METRIC_PERCENTAGE_IMPROVEMENT,
     METRIC_IMPROVEMENT_UNITS,
+    METRIC_PERCENTAGE_IMPROVEMENT,
     NORMALIZED_IMPROVEMENT_REFERENCE,
     STD_REFERENCE_METRICS,
 )
+from .definitions import (
+    ImprovementAgg,
+    ImprovementStatistic,
+    ImprovementUnit,
+    MetricAgg,
+)
+from .metrics import average_metric_fields
 
 
 def get_required_improvement_metrics(

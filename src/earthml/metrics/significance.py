@@ -1,15 +1,11 @@
-from pathlib import Path
 from collections.abc import Sequence
 
 import numpy as np
 import xarray as xr
-
 from rich.progress import track
 
-from ..base import (
-    ClimPeriod,
-    aggregate_leadtime_da,
-)
+from earthml.base import ClimPeriod, aggregate_leadtime_da
+
 from .improvement import metric_difference_improvement
 from .metrics import (
     LeadtimeAgg,
@@ -265,10 +261,7 @@ def bootstrap_metric_improvement(
             return_bootstrap=True.
     """
 
-    if isinstance(dims, str):
-        dims = [dims]
-    else:
-        dims = list(dims)
+    dims = [dims] if isinstance(dims, str) else list(dims)
 
     if n_bootstrap < 2:
         raise ValueError(

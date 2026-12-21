@@ -4,15 +4,16 @@ Description: UNet architecture with CBAM. This script is derived from  SmaAT-UNe
 '''
 from typing import Any, Literal
 
-import torch
-from torch import nn
-import torch.nn.functional as F
 import lightning as L
+import torch
+import torch.nn.functional as F
+from torch import nn
 
-from ...logging import get_logger
-from .. import EarthMLLightningModule
-from .. import resolve_loss
-from .utils import make_norm, GeoPadConv2d
+from earthml.logging import get_logger
+from earthml.neural.module import EarthMLLightningModule
+from earthml.neural.utils import resolve_loss
+
+from .utils import GeoPadConv2d, make_norm
 
 logger = get_logger(__name__)
 
@@ -41,7 +42,7 @@ class ChannelAttention(nn.Module):
         input_channels: int,
         reduction_ratio: int = 16,
     ) -> None:
-        super(ChannelAttention, self).__init__()
+        super().__init__()
 
         self.input_channels = input_channels
 
@@ -67,9 +68,8 @@ class ChannelAttention(nn.Module):
 
         out = self.MLP(avg_values) + self.MLP(max_values)
 
-        scale = x * torch.sigmoid(out).unsqueeze(2).unsqueeze(3) # .expand_as(x)
+        return x * torch.sigmoid(out).unsqueeze(2).unsqueeze(3) # .expand_as(x)
 
-        return scale
 
 
 class SpatialAttention(nn.Module):
@@ -126,9 +126,8 @@ class CBAM(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.channel_att(x)
-        out = self.spatial_att(out)
+        return self.spatial_att(out)
 
-        return out
 
 
 class DepthwiseSeparableConv(nn.Module):
@@ -330,7 +329,7 @@ class OutConv(nn.Module):
         in_channels: int,
         out_channels: int,
     ) -> None:
-        super(OutConv, self).__init__()
+        super().__init__()
 
         self.conv = nn.Conv2d(
             in_channels,

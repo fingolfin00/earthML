@@ -1,10 +1,13 @@
-from typing import Any, Optional, Callable
-import importlib, inspect
+import importlib
+import inspect
+from collections.abc import Callable
+from typing import Any
 
 import torch
 from torch import nn
 
 from .losses import get_loss_class
+
 
 def resolve_loss(
     name: str,
@@ -46,8 +49,8 @@ def call_loss(
     loss_fn: Callable,
     y_pred: torch.Tensor,
     y_true: torch.Tensor,
-    x0: Optional[torch.Tensor] = None,
-    mask: Optional[torch.Tensor] = None,
+    x0: torch.Tensor | None = None,
+    mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """
     Calls loss_fn with supported kwargs only.

@@ -1,18 +1,17 @@
-from typing import Sequence, Callable, Literal
+from collections.abc import Callable, Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
-import xarray as xr
-
 import torch
+import xarray as xr
 from torch.utils.data import Dataset
 
-from ..base import ClimPeriod
-from ..logging import get_logger
+from earthml.base import ClimPeriod
+from earthml.logging import get_logger
 
 from .channels import ChannelInfo, validate_channels
 from .normalize import resolve_target_sample_kwargs
-
 
 logger = get_logger(__name__)
 
@@ -519,18 +518,17 @@ class XarrayDataset(Dataset):
                 required_dims['y'],
                 required_dims['x'],
             )
-        elif realization_dim not in da.dims and da.ndim == 4:
+        if realization_dim not in da.dims and da.ndim == 4:
             return da.transpose(
                 "variable",
                 required_dims['time'],
                 required_dims['y'],
                 required_dims['x'],
             )
-        else:
-            raise ValueError(
-                f"Unexpected array dims after to_array(): dims={da.dims}, shape={da.shape}, "
-                f"realization_dim={realization_dim}"
-            )
+        raise ValueError(
+            f"Unexpected array dims after to_array(): dims={da.dims}, shape={da.shape}, "
+            f"realization_dim={realization_dim}"
+        )
 
 
     def __len__(self) -> int:
@@ -599,10 +597,7 @@ class XarrayDataset(Dataset):
                 **self.transform_y_args,
             )
 
-        if self.transform_x is None:
-            x_fill = self.fill_nan_value
-        else:
-            x_fill = 0.0
+        x_fill = self.fill_nan_value if self.transform_x is None else 0.0
 
         x = x.masked_fill(~mx, x_fill)
         y = y.masked_fill(~my, 0.0) # must not contribute to the loss

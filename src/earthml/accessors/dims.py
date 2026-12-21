@@ -1,10 +1,11 @@
-from typing import Collection
 import warnings
+from collections.abc import Collection
 
 import numpy as np
 import xarray as xr
 
-from ..base import Dims
+from earthml.base import Dims
+
 
 class EarthMLDims:
     def remove_dims_and_coords(
@@ -45,7 +46,7 @@ class EarthMLDims:
             else:
                 warnings.warn(
                     f"Cannot remove dimension '{dim}' because its size is "
-                    f"{ds_out.sizes[dim]} (>1). Dimension left unchanged."
+                    f"{ds_out.sizes[dim]} (>1). Dimension left unchanged.", stacklevel=2
                 )
 
         # Drop coords that still depend on removed/disallowed dims

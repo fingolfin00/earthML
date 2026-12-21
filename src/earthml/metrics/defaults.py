@@ -1,8 +1,6 @@
-from typing import Literal
 
-from .metrics import safe_percent
 from .definitions import ImprovementUnit
-
+from .metrics import safe_percent
 
 STD_REFERENCE_METRICS = {
     "fc_std": "an_std",

@@ -1,5 +1,5 @@
 import importlib
-from typing import Any, Type
+from typing import Any
 
 _NETS: dict[str, str] = {
     "SmaAt_UNet": "earthml.neural.nets.smaatunet:SmaAt_UNet",
@@ -8,7 +8,7 @@ _NETS: dict[str, str] = {
     "GNN": "earthml.neural.nets.gnn:GNN",
 }
 
-def get_net_class(name: str) -> Type[Any]:
+def get_net_class(name: str) -> type[Any]:
     try:
         target = _NETS[name]
     except KeyError as e:

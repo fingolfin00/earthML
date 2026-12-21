@@ -1,77 +1,68 @@
-from typing import Literal, Mapping, Sequence
-from collections.abc import Iterator
-from dataclasses import asdict
-
-from functools import partial
-from pathlib import Path
-
-from time import perf_counter
-
 import gc
 import json
 import shutil
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
+from time import perf_counter
 
-import torch
-from torch.utils.data import DataLoader
 import lightning as L
+import torch
 import xarray as xr
+from torch.utils.data import DataLoader
 
-from ..base import (
-    Settings,
-    safe_chunk_spec,
-    save_zarr,
-    atomic_write_text,
+from earthml.base import Settings, atomic_write_text, safe_chunk_spec, save_zarr
+from earthml.logging import (
+    get_logger,
+    interactive_logging,
+    log_renderable,
+    logging_scope,
 )
-from ..misc import Table
-from ..neural import (
-    NeuralMember,
-    neural_member_suffix,
-    diagnostics,
-    save_normalized_fields,
-    get_normalized_baseline,
-    get_normalized_zero_correction_baseline,
-    resolve_target_sample_kwargs,
-    convert_to_xarray,
-    target_to_physical,
-    Normalize,
+from earthml.misc import Table
+from earthml.neural import (
     MonthlyNormalize,
+    NeuralMember,
+    Normalize,
     XarrayDataset,
     build_net,
-)
-from ..logging import (
-    get_logger,
-    logging_scope,
-    log_renderable,
-    interactive_logging,
+    convert_to_xarray,
+    diagnostics,
+    get_normalized_baseline,
+    get_normalized_zero_correction_baseline,
+    neural_member_suffix,
+    resolve_target_sample_kwargs,
+    save_normalized_fields,
+    target_to_physical,
 )
 
-from .orchestration import (
-    experiment_specs,
-    experiment_members,
-    TaskSelection,
-    validate_task_selection,
+from .artifacts import (
+    ExperimentArtifacts,
+    consolidation_marker,
+    experiment_stores,
+    inference_marker,
+    normalized_prediction_store,
+    training_is_complete,
 )
-from .utils import (
-    LOG_EXTERNAL_LOGGERS,
-    make_net_kwargs,
+from .concurrency import configuration_scope
+from .consolidation import (
+    consolidate_predictions,
+    prediction_records,
 )
 from .execution import (
     InferenceSettings,
     configure_runtime,
 )
-from .runner import run_experiments
-from .concurrency import configuration_scope
-from .artifacts import (
-    ExperimentArtifacts,
-    training_is_complete,
-    inference_marker,
-    consolidation_marker,
-    experiment_stores,
-    normalized_prediction_store,
+from .orchestration import (
+    TaskSelection,
+    experiment_members,
+    experiment_specs,
+    validate_task_selection,
 )
-from .consolidation import (
-    prediction_records,
-    consolidate_predictions,
+from .runner import run_experiments
+from .utils import (
+    LOG_EXTERNAL_LOGGERS,
+    make_net_kwargs,
 )
 
 
@@ -260,7 +251,7 @@ def test_predictions(
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    months = test_months[:preds_norm.shape[0]]
+    test_months[:preds_norm.shape[0]]
 
     # Save normalized datasets
     if save_normalized:
@@ -724,10 +715,13 @@ def _core_inference(
 def infer_standard_setting(
     s: Settings,
     *,
-    options: InferenceSettings = InferenceSettings(),
+    options: InferenceSettings | None = None,
     consolidate: bool = True,
     task_keys: TaskSelection | None = None,
 ) -> None:
+    if options is None:
+        options = InferenceSettings()
+
     if task_keys is not None and consolidate:
         raise ValueError("Selected-task inference requires consolidate=False")
 
@@ -788,9 +782,13 @@ def infer_standard_setting(
 def consolidate_setting(
     s: Settings,
     *,
-    options: InferenceSettings = InferenceSettings(),
+    options: InferenceSettings | None = None,
 ) -> None:
     """Validate complete inference outputs and consolidate a configuration."""
+
+    if options is None:
+        options = InferenceSettings()
+
     logger = get_logger()
 
     with logging_scope(
@@ -798,73 +796,72 @@ def consolidate_setting(
         s.exp_dir / "logs",
         name="consolidation",
         external_loggers=LOG_EXTERNAL_LOGGERS,
-    ):
-        with configuration_scope(s, exclusive=True):
-            if consolidation_is_complete(s, options):
-                logger.info("Consolidated predictions already complete: %s", s.output_name)
-                if options.remove_intermediate_predictions:
-                    _remove_intermediate_predictions(s)
-                return
+    ), configuration_scope(s, exclusive=True):
+        if consolidation_is_complete(s, options):
+            logger.info("Consolidated predictions already complete: %s", s.output_name)
+            if options.remove_intermediate_predictions:
+                _remove_intermediate_predictions(s)
+            return
 
-            consolidation_marker(s).unlink(missing_ok=True)
+        consolidation_marker(s).unlink(missing_ok=True)
 
-            for spec in experiment_specs(s):
-                for member in experiment_members(s):
-                    if not standard_inference_complete(
-                        s, spec.name, member, options
-                    ):
-                        raise RuntimeError(
-                            f"Inference incomplete: "
-                            f"{spec.name}{neural_member_suffix(member)}"
-                        )
-
-            # Only consolidation may modify combined stores
-            if not options.save_normalized_fields:
-                for partition in ("train", "val", "test"):
-                    _remove_prediction_store(
-                        s.output_dir / f"{partition}_normalized.zarr"
+        for spec in experiment_specs(s):
+            for member in experiment_members(s):
+                if not standard_inference_complete(
+                    s, spec.name, member, options
+                ):
+                    raise RuntimeError(
+                        f"Inference incomplete: "
+                        f"{spec.name}{neural_member_suffix(member)}"
                     )
 
-            for partition, records in prediction_records(s).items():
-                if not records:
-                    continue
+        # Only consolidation may modify combined stores
+        if not options.save_normalized_fields:
+            for partition in ("train", "val", "test"):
+                _remove_prediction_store(
+                    s.output_dir / f"{partition}_normalized.zarr"
+                )
+
+        for partition, records in prediction_records(s).items():
+            if not records:
+                continue
+
+            consolidate_predictions(
+                s=s,
+                data_type=partition,
+                pred_records=records,
+            )
+
+            if options.save_normalized_fields:
+                normalized = [
+                    (
+                        lt, period, region, member,
+                        normalized_prediction_store(path),
+                    )
+                    for lt, period, region, member, path in records
+                ]
 
                 consolidate_predictions(
                     s=s,
                     data_type=partition,
-                    pred_records=records,
+                    pred_records=normalized,
+                    output_suffix="normalized",
                 )
 
-                if options.save_normalized_fields:
-                    normalized = [
-                        (
-                            lt, period, region, member,
-                            normalized_prediction_store(path),
-                        )
-                        for lt, period, region, member, path in records
-                    ]
+        manifest = _consolidation_manifest(s, options)
+        for name in manifest["outputs"]:
+            if not (s.output_dir / name).is_dir():
+                raise RuntimeError(f"Missing consolidated output: {name}")
 
-                    consolidate_predictions(
-                        s=s,
-                        data_type=partition,
-                        pred_records=normalized,
-                        output_suffix="normalized",
-                    )
+        atomic_write_text(
+            consolidation_marker(s),
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        )
 
-            manifest = _consolidation_manifest(s, options)
-            for name in manifest["outputs"]:
-                if not (s.output_dir / name).is_dir():
-                    raise RuntimeError(f"Missing consolidated output: {name}")
+        logger.print(
+            f"[green]Consolidation completed: {s.output_name}[/green]"
+        )
 
-            atomic_write_text(
-                consolidation_marker(s),
-                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-            )
-
-            logger.print(
-                f"[green]Consolidation completed: {s.output_name}[/green]"
-            )
-
-            # Remove intermediate stores only after successful consolidation
-            if options.remove_intermediate_predictions:
-                _remove_intermediate_predictions(s)
+        # Remove intermediate stores only after successful consolidation
+        if options.remove_intermediate_predictions:
+            _remove_intermediate_predictions(s)

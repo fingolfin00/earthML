@@ -1,3 +1,4 @@
+import itertools
 from collections.abc import Sequence
 from typing import Literal
 
@@ -14,7 +15,8 @@ from matplotlib.colors import (
 from matplotlib.font_manager import FontProperties
 from matplotlib.typing import ColorType
 
-from ..base import Settings
+from earthml.base import Settings
+
 from .defaults import (
     DEFAULT_IMPROVEMENT_PLOT_CONFIG,
     DEFAULT_PLOT_CONFIG,
@@ -556,14 +558,14 @@ def adapt_colorbar_tick_sizes(
 
             overlaps = any(
                 a.x1 + spacing_px > b.x0
-                for a, b in zip(bboxes[:-1], bboxes[1:])
+                for a, b in itertools.pairwise(bboxes)
             )
         else:
             bboxes.sort(key=lambda bbox: bbox.y0)
 
             overlaps = any(
                 a.y1 + spacing_px > b.y0
-                for a, b in zip(bboxes[:-1], bboxes[1:])
+                for a, b in itertools.pairwise(bboxes)
             )
 
         if not overlaps:

@@ -1,22 +1,22 @@
-from typing import Sequence, Literal, cast
+from collections.abc import Sequence
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from dask.diagnostics.progress import ProgressBar
 
-from .definitions import LeadtimeUnit, ClimPeriod
-from .settings import Settings
 from .datasets import (
-    open_zarr,
-    open_zarr_var,
     T_Xarray,
-    subset_dataset,
     get_and_subset_datasets,
-    save_zarr,
+    open_zarr_var,
     safe_chunk_spec,
+    save_zarr,
+    subset_dataset,
 )
+from .definitions import ClimPeriod, LeadtimeUnit
+from .settings import Settings
+
 
 def stack_hour_clim(
     da: xr.DataArray,
@@ -61,7 +61,7 @@ def stack_hour_clim(
     da = da.assign_coords({
         new_dim: [
             formatter(v0, v1)
-            for v0, v1 in zip(vals0, vals1)
+            for v0, v1 in zip(vals0, vals1, strict=False)
         ]
     })
 

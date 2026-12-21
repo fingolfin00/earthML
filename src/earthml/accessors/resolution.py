@@ -1,16 +1,14 @@
-from typing import Union
 
+import cf_xarray  # noqa: F401
 import numpy as np
 import numpy.typing as npt
-import cf_xarray  # noqa: F401
 import xarray as xr
 
-from ..logging import get_logger
-
+from earthml.logging import get_logger
 
 logger = get_logger(__name__)
 
-XarrayObject = Union[xr.Dataset, xr.DataArray]
+XarrayObject = xr.Dataset | xr.DataArray
 
 
 class EarthMLResolution:

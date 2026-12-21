@@ -1,18 +1,14 @@
-from typing import Literal, Optional
 import math
+from typing import Literal
 
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 
-from ...logging import get_logger
+from earthml.logging import get_logger
+from earthml.neural.metrics import expand_mask_to, spatial_cvar_mse, spatial_patch_mse
+
 from .utils import masked_mean_var
-from ..metrics import (
-    expand_mask_to,
-    spatial_cvar_mse,
-    spatial_patch_mse,
-)
-
 
 logger = get_logger(__name__)
 
@@ -28,7 +24,7 @@ class MaskedMSELoss(nn.Module):
         super().__init__()
         self.eps = float(eps)
 
-    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: Optional[torch.Tensor] = None):
+    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: torch.Tensor | None = None):
         if y_pred.shape != y_true.shape:
             raise ValueError(f"y_pred ({y_pred.shape}) and y_true ({y_true.shape}) must have the same shape")
 
@@ -116,7 +112,7 @@ class GeoMaskedMSELoss(nn.Module):
 
         self.eps = float(eps)
 
-    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: Optional[torch.Tensor] = None):
+    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: torch.Tensor | None = None):
         """
         y_pred / y_true: (N,C,H,W)
         mask: broadcastable to y_true (True=valid)
@@ -161,7 +157,7 @@ class VarNormMaskMSELoss(nn.Module):
         self,
         eps: float = 1e-12,
         variance_type: Literal["channel", "geochannel", "spatial", "temporal", "geotemporal"] = "channel",
-        latitudes: Optional[torch.Tensor] = None,
+        latitudes: torch.Tensor | None = None,
         relative_floor_frac: float = 1e-3,
         min_valid_count: int = 1,
     ):
@@ -184,8 +180,8 @@ class VarNormMaskMSELoss(nn.Module):
         self,
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
-        var_field: Optional[torch.Tensor] = None,
-        mask: Optional[torch.Tensor] = None,
+        var_field: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
     ):
         if y_pred.shape != y_true.shape:
             raise ValueError("y_pred and y_true must have the same shape")
@@ -310,8 +306,7 @@ class VarNormMaskMSELoss(nn.Module):
         if valid_count.item() == 0:
             raise ValueError("VarNormMaskMSELoss: mask has zero valid elements")
         valid_count = valid_count.clamp_min(self.eps)
-        loss = (sq_err / denom).sum() / valid_count
-        return loss
+        return (sq_err / denom).sum() / valid_count
 
 
 # -------------------------
@@ -331,7 +326,7 @@ class HeteroBiasCorrectionLoss(nn.Module):
         eps: float = 1e-6,
         # pass-through knobs for VarNormMaskMSELoss behavior
         variance_type: Literal["channel", "geochannel", "spatial", "temporal", "geotemporal"] = "channel",
-        latitudes: Optional[torch.Tensor] = None,
+        latitudes: torch.Tensor | None = None,
         relative_floor_frac: float = 1e-3,
         min_valid_count: int = 1,
     ):
@@ -355,8 +350,8 @@ class HeteroBiasCorrectionLoss(nn.Module):
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
         x_input: torch.Tensor,
-        var_field: Optional[torch.Tensor] = None,
-        mask: Optional[torch.Tensor] = None,
+        var_field: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
             raise ValueError("y_pred and y_true must have the same shape")
@@ -404,7 +399,7 @@ class GaussianNLLFromLogits(nn.Module):
         super().__init__()
         self.eps = float(eps)
 
-    def forward(self, pred, target: torch.Tensor, mask: Optional[torch.Tensor] = None):
+    def forward(self, pred, target: torch.Tensor, mask: torch.Tensor | None = None):
         if isinstance(pred, (tuple, list)):
             mu, var = pred
         else:
@@ -425,8 +420,7 @@ class GaussianNLLFromLogits(nn.Module):
         if valid_count.item() == 0:
             raise ValueError("GaussianNLLFromLogits: mask has zero valid elements")
         valid_count = valid_count.clamp_min(self.eps)
-        loss = nll_elem.sum() / valid_count
-        return loss
+        return nll_elem.sum() / valid_count
 
 
 class GeoMaskedMSEMultiScaleLoss(nn.Module):
@@ -796,8 +790,8 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
         x_input: torch.Tensor,
-        mask: Optional[torch.Tensor] = None,
-        months: Optional[torch.Tensor] = None,
+        mask: torch.Tensor | None = None,
+        months: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
             raise ValueError(
@@ -819,10 +813,9 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
 
         try:
             _ = y_true - x_input
-        except RuntimeError as e:
-            raise ValueError(
-                "x_input must be broadcastable to y_true"
-            ) from e
+
+        except RuntimeError as err:
+            raise ValueError("x_input must be broadcastable to y_true") from err
 
         pixel_loss = self.pixel_loss(
             y_pred,
@@ -932,7 +925,7 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
 
         for kernel_size, scale_loss in zip(
             self.pool_kernel_sizes,
-            sample_scale_losses,
+            sample_scale_losses, strict=False,
         ):
             components[
                 f"scale_{kernel_size}_loss"
@@ -1010,7 +1003,7 @@ class SpatialCVaRMSELoss(nn.Module):
         self,
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
-        mask: Optional[torch.Tensor] = None,
+        mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         mask_b = expand_mask_to(
             y_true,
@@ -1180,8 +1173,8 @@ class SpatialDegradationMSELoss(nn.Module):
         self,
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
-        mask: Optional[torch.Tensor] = None,
-        baseline_pred: Optional[torch.Tensor] = None,
+        mask: torch.Tensor | None = None,
+        baseline_pred: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
             raise ValueError(

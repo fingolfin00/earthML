@@ -13,7 +13,7 @@ class EarthMLMask:
             raise ValueError("Cannot build mask from an empty dataset.")
 
         masks = []
-        for var_name, da in ds.data_vars.items():
+        for _var_name, da in ds.data_vars.items():
             # True where this variable is valid
             masks.append(da.notnull())
 

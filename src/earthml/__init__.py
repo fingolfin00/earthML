@@ -3,7 +3,7 @@ from importlib.metadata import version as _version
 from typing import TYPE_CHECKING
 
 # Register xarray accessor
-from .accessors import earthml as _earthml_accessor  # noqa: F401
+from .accessors import earthml as _earthml_accessor
 
 # ==========================================================
 # Static typing imports

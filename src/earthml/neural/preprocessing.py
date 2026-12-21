@@ -1,23 +1,21 @@
+import itertools
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TypedDict
 
-import logging
-
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from dask.diagnostics.progress import ProgressBar
 
-from ..base.definitions import Region, LeadtimeUnit, ClimPeriod, TargetMode
-from ..base.datasets import open_zarr, safe_chunk_spec
-from ..base.climatology import calculate_climatology, select_clim_for_time
-from ..base.settings import Settings
-from ..logging import get_logger
+from earthml.base.climatology import calculate_climatology, select_clim_for_time
+from earthml.base.datasets import open_zarr, safe_chunk_spec
+from earthml.base.definitions import ClimPeriod, LeadtimeUnit, Region, TargetMode
+from earthml.base.settings import Settings
+from earthml.logging import get_logger
 
 from .dataset import XarrayDataset
-
 
 NeuralMember = tuple[int, int]  # seed, repeat
 
@@ -52,11 +50,11 @@ def compute_leadtimes(
 
     if leadtime_unit == LeadtimeUnit.YEARS:
         return pd.DateOffset(years=int(leadtime_value))
-    elif leadtime_unit == LeadtimeUnit.MONTHS:
+    if leadtime_unit == LeadtimeUnit.MONTHS:
         return pd.DateOffset(months=int(leadtime_value))
-    elif leadtime_unit == LeadtimeUnit.DAYS:
+    if leadtime_unit == LeadtimeUnit.DAYS:
         return pd.Timedelta(days=leadtime_value)
-    elif leadtime_unit == LeadtimeUnit.HOURS:
+    if leadtime_unit == LeadtimeUnit.HOURS:
         return pd.Timedelta(hours=leadtime_value)
     raise ValueError(f"Unsupported leadtime_unit={leadtime_unit}")
 
@@ -360,8 +358,8 @@ def seasonal_cycle_encoder(
 
     seasonal = xr.Dataset(
         {
-            f"valid_sin": ((time_dim,), np.sin(valid_angle).astype(np.float32)),
-            f"valid_cos": ((time_dim,), np.cos(valid_angle).astype(np.float32)),
+            "valid_sin": ((time_dim,), np.sin(valid_angle).astype(np.float32)),
+            "valid_cos": ((time_dim,), np.cos(valid_angle).astype(np.float32)),
             "init_sin": ((time_dim,), np.sin(init_angle).astype(np.float32)),
             "init_cos": ((time_dim,), np.cos(init_angle).astype(np.float32)),
         },
@@ -502,16 +500,8 @@ def make_regional_boxes(
 
     regions = []
 
-    for lat0, lat1 in zip(
-        lat_edges[:-1],
-        lat_edges[1:],
-        strict=True,
-    ):
-        for lon0, lon1 in zip(
-            lon_edges[:-1],
-            lon_edges[1:],
-            strict=True,
-        ):
+    for lat0, lat1 in itertools.pairwise(lat_edges):
+        for lon0, lon1 in itertools.pairwise(lon_edges):
             lat0 = float(lat0)
             lat1 = float(lat1)
             lon0 = float(lon0)
@@ -1051,7 +1041,7 @@ def make_train_test_datasets_for_leadtime(
     compute_climatologies: bool = False,
     lead_period_offset: int = 0,
 ) -> LeadtimeDatasets:
-    logger = get_logger()
+    get_logger()
     source_initialization_times: dict[str, np.ndarray] = {}
 
     dataset_kwargs = dataset_kwargs or {}
@@ -1318,7 +1308,7 @@ def drop_zero_valid_target_samples(
 
     valid_by_variable: list[xr.DataArray] = []
 
-    for name, da in y_ds.data_vars.items():
+    for _name, da in y_ds.data_vars.items():
         if time_dim not in da.dims:
             continue
 

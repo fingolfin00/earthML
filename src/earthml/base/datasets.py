@@ -1,24 +1,20 @@
-from typing import Sequence, Literal, TypeVar, cast
-
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal, TypeVar, cast
 
 import numpy as np
 import pandas as pd
 import xarray as xr
-
+from dask.diagnostics.progress import ProgressBar
 from numcodecs import Blosc
 
-from dask.diagnostics.progress import ProgressBar
-
-from .settings import Settings
 from .coords import ensure_time_coord, normalize_lon_range
 from .definitions import (
-    Leadtime,
     LeadtimeUnit,
     Region,
     TimeRangeSplit,
 )
-
+from .settings import Settings
 
 T_Xarray = TypeVar("T_Xarray", xr.DataArray, xr.Dataset)
 
@@ -122,10 +118,7 @@ def safe_chunk_spec(
     for dim, size in sizes.items():
         ref_chunk = first_ref_chunk(dim)
 
-        if ref_chunk is not None:
-            chunk = ref_chunk
-        else:
-            chunk = default_chunks.get(dim, size)
+        chunk = ref_chunk if ref_chunk is not None else default_chunks.get(dim, size)
 
         spec[dim] = min(int(chunk), int(size))
 
@@ -196,23 +189,22 @@ def select_time_range(
     if time_range == "train":
         return s.train_start, s.train_end
 
-    elif time_range == "val":
+    if time_range == "val":
         return s.val_start, s.val_end
 
-    elif time_range == "test":
+    if time_range == "test":
         return s.test_start, s.test_end
 
-    elif time_range == "train_val":
+    if time_range == "train_val":
         return s.train_start, s.val_end
 
-    elif time_range == "full":
+    if time_range == "full":
         return s.train_start, s.test_end
 
-    elif isinstance(time_range, tuple):
+    if isinstance(time_range, tuple):
         return time_range
 
-    else:
-        raise ValueError(f"Invalid time_range={time_range!r}")
+    raise ValueError(f"Invalid time_range={time_range!r}")
 
 def get_and_subset_datasets(
     s: Settings,

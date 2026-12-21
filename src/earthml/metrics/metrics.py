@@ -1,42 +1,27 @@
-from typing import cast
 from collections.abc import Sequence
-
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
 import xarray as xr
-
-from scipy.stats import kendalltau
-import xskillscore as xs
 import xrft
+import xskillscore as xs
+from scipy.stats import kendalltau
 
-from ..base import (
-    Settings,
-    LeadtimeUnit,
-    ClimPeriod,
-    aggregate_leadtime_da,
-    get_and_subset_datasets,
-    calculate_save_and_subset_climatologies,
-)
-
-from ..base.climatology import (
-    calculate_save_and_subset_climatologies,
-    stack_hour_clim,
-    clim_group_dims,
-    groupby_period,
-)
+from earthml.base import ClimPeriod, LeadtimeUnit, aggregate_leadtime_da
+from earthml.base.climatology import clim_group_dims, groupby_period, stack_hour_clim
 
 from .definitions import (
-    MetricKind,
-    LeadtimeAgg,
-    NeuralAgg,
-    MetricAgg,
-    PeriodReference,
-    Metric,
     DETERMINISTIC_METRICS,
-    PROBABILISTIC_METRICS,
     POWER_METRICS,
+    PROBABILISTIC_METRICS,
+    LeadtimeAgg,
+    Metric,
+    MetricAgg,
+    MetricKind,
+    NeuralAgg,
+    PeriodReference,
 )
 
 
@@ -491,10 +476,7 @@ def core_metrics(
             if d in {time_dim, lat_dim, lon_dim}
         )
 
-        power_chunks = {
-            dim: -1
-            for dim in power_dims
-        }
+        power_chunks = dict.fromkeys(power_dims, -1)
 
         fc_power = fc.chunk(power_chunks)
         an_power = an.chunk(power_chunks)
@@ -1023,10 +1005,7 @@ def core_metrics(
                 if d in {time_dim, lat_dim, lon_dim}
             )
 
-            power_chunks = {
-                dim: -1
-                for dim in power_dims
-            }
+            power_chunks = dict.fromkeys(power_dims, -1)
 
             fc_anom_power = fc_anom.chunk(power_chunks)
             an_anom_power = an_anom.chunk(power_chunks)
@@ -1480,13 +1459,12 @@ def calculate_metrics(
     ):
         if isinstance(dims, str):
             return [dims]
-        elif isinstance(dims, Sequence):
+        if isinstance(dims, Sequence):
             return list(dims)
-        else:
-            raise TypeError(
-                f"Parameter {name} should be of type str or Sequence[str], "
-                f"not {type(dims).__name__}"
-            )
+        raise TypeError(
+            f"Parameter {name} should be of type str or Sequence[str], "
+            f"not {type(dims).__name__}"
+        )
 
     def _validate_metrics(
         metrics: Metric | str | Sequence[Metric | str] | None,
@@ -1535,7 +1513,7 @@ def calculate_metrics(
         else:
             periods = [f"{p:{_gen_period_format(clim_period)}}" for p in values]
 
-        return periods + ["all"], values
+        return [*periods, "all"], values
 
     def _format_period(period, clim_period):
         if clim_period == ClimPeriod.DAYOFYEAR_HOUR:
@@ -2359,22 +2337,22 @@ def get_scalar_metrics(
         if metric not in reference_metrics
     ]
 
-    metric_kwargs = dict(
-        an=an,
-        fc=fc,
-        var=var,
-        leadtime_agg=leadtime_agg_mode,
-        realization_agg=realization_agg,
-        an_clim=an_clim,
-        fc_clim=fc_clim,
-        leadtime_windows=leadtime_windows,
-        leadtime_agg_coord=leadtime_agg_coord,
-        clim_period=clim_period,
-        period_reference=period_reference,
-        period_dim=period_dim,
-        periods_requested=periods_requested,
-        leadtime_unit=leadtime_unit,
-    )
+    metric_kwargs = {
+        "an": an,
+        "fc": fc,
+        "var": var,
+        "leadtime_agg": leadtime_agg_mode,
+        "realization_agg": realization_agg,
+        "an_clim": an_clim,
+        "fc_clim": fc_clim,
+        "leadtime_windows": leadtime_windows,
+        "leadtime_agg_coord": leadtime_agg_coord,
+        "clim_period": clim_period,
+        "period_reference": period_reference,
+        "period_dim": period_dim,
+        "periods_requested": periods_requested,
+        "leadtime_unit": leadtime_unit,
+    }
 
     fields = (
         get_metrics(

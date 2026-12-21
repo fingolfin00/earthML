@@ -1,30 +1,28 @@
-from collections import OrderedDict
-from collections.abc import Iterable
-from numbers import Real
-from pathlib import Path
-from typing import Any, Literal, TypeAlias
-
 import hashlib
 import os
 import tempfile
 import threading
+from collections import OrderedDict
+from collections.abc import Iterable
+from numbers import Real
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 import xarray as xr
 from scipy.interpolate import griddata
 from scipy.spatial import Delaunay, QhullError
 
-from ..base import Region
-from ..logging import get_logger
-
+from earthml.base import Region
+from earthml.logging import get_logger
 
 logger = get_logger(__name__)
 
-ResolutionLike: TypeAlias = float | tuple[float, float] | list[float] | Literal["source"] | None
-Backend: TypeAlias = Literal["xesmf", "scipy", "griddata"]
-NormalizedBackend: TypeAlias = Literal["xesmf", "scipy"]
-GeometryEntry: TypeAlias = dict[str, np.ndarray]
-InterpEntry: TypeAlias = dict[str, Any]
+type ResolutionLike = float | tuple[float, float] | list[float] | Literal["source"] | None
+type Backend = Literal["xesmf", "scipy", "griddata"]
+type NormalizedBackend = Literal["xesmf", "scipy"]
+type GeometryEntry = dict[str, np.ndarray]
+type InterpEntry = dict[str, Any]
 
 _REGRID_CACHE_SUBDIR = "regrid"
 _XESMF_CACHE_SUBDIR = "regrid-xesmf"
@@ -109,7 +107,7 @@ def _normalize_resolution(
 def _build_axis(start: float, stop: float, step: float) -> np.ndarray:
     step = abs(float(step))
     span = abs(float(stop) - float(start))
-    n = int(round(span / step))
+    n = round(span / step)
 
     if n < 1:
         raise ValueError(
@@ -1075,14 +1073,14 @@ class EarthMLRegrid:
                     if mm is None:
                         tmp_parent = Path(tmp_dir).expanduser()
                         tmp_parent.mkdir(parents=True, exist_ok=True)
-                        tmp = tempfile.NamedTemporaryFile(
+
+                        with tempfile.NamedTemporaryFile(
                             prefix=f"earthml-regrid-{var_name}-",
                             suffix=".dat",
                             dir=tmp_parent,
                             delete=False,
-                        )
-                        tmp_path = Path(tmp.name)
-                        tmp.close()
+                        ) as tmp:
+                            tmp_path = Path(tmp.name)
 
                         mm = np.memmap(
                             tmp_path,
@@ -1241,7 +1239,7 @@ class EarthMLRegrid:
                 # Intentional performance choice: one static source-support mask.
                 leading_dims = da_spatial.dims[:-2]
                 sample = (
-                    da_spatial.isel({dim: 0 for dim in leading_dims})
+                    da_spatial.isel(dict.fromkeys(leading_dims, 0))
                     if leading_dims
                     else da_spatial
                 )
@@ -1327,7 +1325,7 @@ class EarthMLRegrid:
                 out_data = out.data if isinstance(out, xr.DataArray) else out
 
                 leading_dims = da_spatial.dims[:-2]
-                out_dims = leading_dims + (lat_name, lon_name)
+                out_dims = (*leading_dims, lat_name, lon_name)
                 out_coords = {
                     **{
                         dim: da_spatial.coords[dim]
@@ -1450,7 +1448,7 @@ class EarthMLRegrid:
                 nx_target,
             )
 
-            out_dims = leading_dims + (lat_name, lon_name)
+            out_dims = (*leading_dims, lat_name, lon_name)
             out_coords = {
                 **{
                     dim: da_spatial.coords[dim]

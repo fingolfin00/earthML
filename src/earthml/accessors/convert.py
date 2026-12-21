@@ -1,7 +1,6 @@
-from typing import Callable
+from collections.abc import Callable
 
-from ..logging import get_logger
-
+from earthml.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -19,7 +18,7 @@ class EarthMLConvert:
                     var_name,
                     list(ds.data_vars.keys()),
                 )
-                for var_candidate in ds.data_vars.keys():
+                for var_candidate in ds.data_vars:
                     if var_name.lower() in var_candidate.lower() or var_candidate.lower() in var_name.lower():
                         logger.info("   Found candidate variable %s for conversion of %s", var_candidate, var_name)
                         var_name = var_candidate

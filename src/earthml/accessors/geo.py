@@ -1,6 +1,7 @@
+from collections.abc import Sequence
+
 import numpy as np
 import xarray as xr
-from typing import Sequence
 
 
 class EarthMLGeoWeight:

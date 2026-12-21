@@ -1,14 +1,12 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
-
 import errno
 import fcntl
 import os
 import threading
-from uuid import uuid4
 import time
-
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
 
 # POSIX record locks belong to the process, not the descriptor. Opening and
 # closing a second descriptor for an already locked inode can release its lock.

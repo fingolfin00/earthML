@@ -1,11 +1,14 @@
-import os, psutil, multiprocessing, tempfile, logging
-import numpy as np
+import contextlib
+import logging
+import multiprocessing
+import os
+import tempfile
 
-import dask
+import numpy as np
+import psutil
 from dask.distributed import Client, LocalCluster
 
-from ..logging import get_logger
-
+from earthml.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -106,17 +109,13 @@ class Dask:
         Gracefully close Dask client and cluster, with retries to handle transient issues.
         """
         if self.client is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.client.close(timeout=10)
-            except Exception:
-                pass
             self.client = None
 
         if self.cluster is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.cluster.close(timeout=10)
-            except Exception:
-                pass
             self.cluster = None
 
     def __enter__(self):

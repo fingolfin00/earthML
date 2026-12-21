@@ -122,3 +122,22 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.ruff.lint]
+select = [
+    "E9",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+    "C4",
+    "RET",
+    "PIE",
+    "RUF",
+    "PLE",
+]
+allowed-confusables = ["×"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/earthml/__init__.py" = ["F401", "PLE0604", "PLE0605"]

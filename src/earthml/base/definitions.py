@@ -1,7 +1,7 @@
-from dataclasses import dataclass, asdict, astuple
+from dataclasses import asdict, astuple, dataclass
 from datetime import datetime
-from typing import Dict, Optional, Any, Literal, cast
 from enum import StrEnum
+from typing import Any, Literal, cast
 
 import pandas as pd
 import torch
@@ -116,11 +116,11 @@ class Leadtime:
 @dataclass(frozen=True)
 class Variable:
     name    : str
-    longname: Optional[str] = None
-    unit    : Optional[str] = None
-    levhpa  : Optional[int] = None # level in hPa
-    levm    : Optional[int] = None # level in meter
-    leadtime: Optional[Leadtime] = None
+    longname: str | None = None
+    unit    : str | None = None
+    levhpa  : int | None = None # level in hPa
+    levm    : int | None = None # level in meter
+    leadtime: Leadtime | None = None
 
     def __post_init__(self):
         if self.longname is None:
@@ -132,7 +132,7 @@ class TimeRange:
     start   : datetime
     end     : datetime
     freq    : str
-    shifted : Optional[Dict] = None # TODO maybe we can remove? Why was shifted introduced?
+    shifted : dict | None = None # TODO maybe we can remove? Why was shifted introduced?
 
     def __add__(self, other: "TimeRange") -> "TimeRange":
         if not isinstance(other, TimeRange):

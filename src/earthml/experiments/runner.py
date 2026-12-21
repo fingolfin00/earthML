@@ -1,30 +1,32 @@
+import contextlib
+import gc
 from collections.abc import Callable
 from itertools import groupby
 
-import gc
 import torch
 import xarray as xr
 
-from ..base import Settings
-from ..neural import (
-    XarrayDataset,
-    XarrayPair,
+from earthml.base import Settings
+from earthml.logging import get_logger
+from earthml.neural import (
     LeadtimeDatasets,
     NeuralMember,
+    XarrayDataset,
+    XarrayPair,
     dataset_kwargs_from_settings,
-    make_leadtime_datasets,
+    drop_zero_valid_target_samples,
     make_init_month_dataset,
+    make_leadtime_datasets,
     select_region,
     select_region_pair,
-    drop_zero_valid_target_samples,
 )
-from ..logging import get_logger
-from .execution import resolve_accelerator_and_device
+
 from .artifacts import ExperimentArtifacts
+from .execution import resolve_accelerator_and_device
 from .orchestration import (
     TaskSelection,
-    experiment_specs,
     experiment_members,
+    experiment_specs,
     validate_task_selection,
 )
 
@@ -353,24 +355,18 @@ def run_experiments(
                     )
 
                     for ds in datasets:
-                        try:
+                        with contextlib.suppress(Exception):
                             ds.close()
-                        except Exception:
-                            pass
 
                 for clim_ds in (dataset_d["x_clim"], dataset_d["y_clim"]):
                     if clim_ds is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             clim_ds.close()
-                        except Exception:
-                            pass
 
                 del dataset_d
 
             if orography_ds is not None:
-                try:
+                with contextlib.suppress(Exception):
                     orography_ds.close()
-                except Exception:
-                    pass
 
             gc.collect()

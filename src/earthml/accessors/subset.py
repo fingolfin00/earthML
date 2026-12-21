@@ -1,12 +1,10 @@
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
-import cf_xarray
 import xarray as xr
 
-from ..base import DataSelection
-from ..logging import get_logger
-
+from earthml.base import DataSelection
+from earthml.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -169,7 +167,7 @@ class EarthMLSubset:
         selection_d = {}
 
         if isinstance(data_selection.variable, Sequence):
-            raise ValueError(f"EarthMLSubset accessor does not yet support multivariable DataSelection")
+            raise ValueError("EarthMLSubset accessor does not yet support multivariable DataSelection")
 
         # Leadtime
         leadtime = data_selection.variable.leadtime
@@ -260,7 +258,7 @@ class EarthMLSubset:
 
         lon_dim = ds.earthml.guessed_dims.longitude
 
-        (lon_grid_min, lon_grid_max), (lat_grid_min, lat_grid_max) = self._get_grid_extremes(
+        (lon_grid_min, _lon_grid_max), (_lat_grid_min, _lat_grid_max) = self._get_grid_extremes(
             ds, lon_coord, lat_coord
         )
 
@@ -286,10 +284,6 @@ class EarthMLSubset:
             (lon_min_req, lon_max_req), cutting_lon
         )
 
-        sel_lon_min = None
-        sel_lon_max = None
-        sel_lat_min = None
-        sel_lat_max = None
 
         if is_rectilinear:
             lon_vals = ds[lon_coord]
@@ -313,10 +307,10 @@ class EarthMLSubset:
             if selection_d:
                 ds = ds.sel(**selection_d, method='nearest')
 
-            sel_lon_min = float(np.nanmin(ds[lon_coord].values))
-            sel_lon_max = float(np.nanmax(ds[lon_coord].values))
-            sel_lat_min = float(np.nanmin(ds[lat_coord].values))
-            sel_lat_max = float(np.nanmax(ds[lat_coord].values))
+            float(np.nanmin(ds[lon_coord].values))
+            float(np.nanmax(ds[lon_coord].values))
+            float(np.nanmin(ds[lat_coord].values))
+            float(np.nanmax(ds[lat_coord].values))
 
         else:
             if lon_min_req <= lon_max_req:
@@ -338,10 +332,10 @@ class EarthMLSubset:
             if np.all(np.isnan(masked_lat)):
                 raise ValueError("No latitude points in requested region.")
 
-            sel_lon_min = float(np.nanmin(masked_lon.values))
-            sel_lon_max = float(np.nanmax(masked_lon.values))
-            sel_lat_min = float(np.nanmin(masked_lat.values))
-            sel_lat_max = float(np.nanmax(masked_lat.values))
+            float(np.nanmin(masked_lon.values))
+            float(np.nanmax(masked_lon.values))
+            float(np.nanmin(masked_lat.values))
+            float(np.nanmax(masked_lat.values))
 
             ds = ds.where(mask, drop=True)
 

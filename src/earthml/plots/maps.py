@@ -21,7 +21,8 @@ from matplotlib.colors import (
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.ticker import FuncFormatter
 
-from ..base import ClimPeriod
+from earthml.base import ClimPeriod
+
 from .defaults import METRIC_NAMES
 from .utils import (
     adapt_colorbar_tick_sizes,

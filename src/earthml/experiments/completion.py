@@ -1,26 +1,26 @@
 from dataclasses import dataclass
 
-from ..base import Settings
+from earthml.base import Settings
 
-from .execution import InferenceSettings
-from .orchestration import (
-    TaskSelection,
-    experiment_specs,
-    experiment_members,
-    validate_task_selection,
-)
 from .artifacts import (
     ExperimentArtifacts,
     training_is_complete,
 )
-from .inference import (
-    standard_inference_complete,
-    consolidation_is_complete,
-    intermediate_predictions_exist,
-)
 from .concurrency import (
     configuration_scope,
     validate_uninitialized_configuration,
+)
+from .execution import InferenceSettings
+from .inference import (
+    consolidation_is_complete,
+    intermediate_predictions_exist,
+    standard_inference_complete,
+)
+from .orchestration import (
+    TaskSelection,
+    experiment_members,
+    experiment_specs,
+    validate_task_selection,
 )
 
 # ==========================================================
@@ -49,7 +49,7 @@ class ExperimentCompletion:
 def inspect_completion(
     s: Settings,
     *,
-    options: InferenceSettings = InferenceSettings(),
+    options: InferenceSettings | None = None,
     timeout: float | None = 0,
 ) -> ExperimentCompletion:
     """
@@ -64,6 +64,9 @@ def inspect_completion(
     Existing configurations are inspected under an exclusive lease
     to obtain a consistent snapshot.
     """
+
+    if options is None:
+        options = InferenceSettings()
 
     specs = list(experiment_specs(s))
     members = experiment_members(s)

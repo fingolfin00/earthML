@@ -1,65 +1,61 @@
-from collections.abc import Mapping, Sequence
-from pathlib import Path
-from functools import partial
-from dataclasses import asdict
-
 import gc
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
 
-import numpy as np
-import pandas as pd
-import xarray as xr
-
-import torch
 import lightning as L
+import torch
+import xarray as xr
 from lightning.pytorch.callbacks import (
     ModelCheckpoint,
     RichProgressBar,
 )
 from lightning.pytorch.loggers import TensorBoardLogger
 
-from ..base import Settings, atomic_write_text
-from ..neural import (
-    XarrayDataset,
-    Normalize,
-    SplitDataModule,
-    LearningRateChangePrinter,
-    EpochLoggingCallback,
-    RichEarlyStopping,
-    build_net,
-    NeuralMember,
-)
-from ..logging import (
-    logging_scope,
+from earthml.base import Settings, atomic_write_text
+from earthml.logging import (
+    diagnostic_enabled,
     get_logger,
     get_logging_mode,
     interactive_logging,
-    diagnostic_enabled,
+    logging_scope,
 )
-from ..profiling import TrainingProfiler
+from earthml.neural import (
+    EpochLoggingCallback,
+    LearningRateChangePrinter,
+    NeuralMember,
+    Normalize,
+    RichEarlyStopping,
+    SplitDataModule,
+    XarrayDataset,
+    build_net,
+)
+from earthml.profiling import TrainingProfiler
 
-from .execution import (
-    ExecutionSettings,
-    configure_runtime,
-)
-from .runner import run_experiments
-from .summary import (
-    training_recap,
-    save_training_recap,
-    print_training_recap,
-    print_normalization_diagnostics,
-    print_month_sampler_diagnostics,
-)
-from .orchestration import (
-    TaskSelection,
-    experiment_specs,
-    experiment_members,
-    validate_task_selection,
-)
-from .concurrency import configuration_scope
 from .artifacts import (
     ExperimentArtifacts,
     consolidation_marker,
     training_is_complete,
+)
+from .concurrency import configuration_scope
+from .execution import (
+    ExecutionSettings,
+    configure_runtime,
+)
+from .orchestration import (
+    TaskSelection,
+    experiment_members,
+    experiment_specs,
+    validate_task_selection,
+)
+from .runner import run_experiments
+from .summary import (
+    print_month_sampler_diagnostics,
+    print_normalization_diagnostics,
+    print_training_recap,
+    save_training_recap,
+    training_recap,
 )
 from .utils import (
     LOG_EXTERNAL_LOGGERS,
@@ -73,10 +69,14 @@ from .utils import (
 def train(
     s: Settings,
     *,
-    execution: ExecutionSettings = ExecutionSettings(),
+    execution: ExecutionSettings | None = None,
     task_keys: TaskSelection | None = None,
 ) -> None:
+    if execution is None:
+        execution = ExecutionSettings()
+
     logger = get_logger()
+
     if task_keys is not None:
         validate_task_selection(list(experiment_specs(s)), experiment_members(s), task_keys)
 
