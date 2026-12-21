@@ -121,7 +121,7 @@ def training_recap(
     region_name: str,
     accelerator: str,
     device: torch.device,
-    leadtime: int | float | str,
+    leadtime: float | str,
     execution: ExecutionSettings,
     normalize_input: Normalize,
     exp_name: str | None = None,

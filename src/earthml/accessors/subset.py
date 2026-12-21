@@ -100,7 +100,7 @@ class EarthMLSubset:
     @staticmethod
     def _dim_selection(
         dim_name: str,
-        values: int | float | tuple | None = None,
+        values: float | tuple | None = None,
     ) -> dict:
         """Build a selection dictionary for one dimension."""
         sel_d: dict = {}

@@ -1,4 +1,5 @@
 import itertools
+
 import numpy as np
 import xarray as xr
 
@@ -47,15 +48,17 @@ class EarthMLClimatology:
             if reduce_dim is None:
                 reduce_dim = actual_time_dim
 
-            if start is not None or end is not None:
-                if actual_time_dim in ds.dims:
-                    mask = xr.ones_like(ref_time, dtype=bool)
-                    if start is not None:
-                        mask = mask & (ref_time >= np.datetime64(start))
-                    if end is not None:
-                        mask = mask & (ref_time <= np.datetime64(end))
-                    ds = ds.where(mask, drop=True)
-                    ref_time = ds[time_dim]
+            if (
+                (start is not None or end is not None)
+                and actual_time_dim in ds.dims
+            ):
+                mask = xr.ones_like(ref_time, dtype=bool)
+                if start is not None:
+                    mask = mask & (ref_time >= np.datetime64(start))
+                if end is not None:
+                    mask = mask & (ref_time <= np.datetime64(end))
+                ds = ds.where(mask, drop=True)
+                ref_time = ds[time_dim]
 
             group = getattr(ref_time.dt, groupby).compute()
             ds = ds.assign_coords({groupby: (actual_time_dim, group.values)})

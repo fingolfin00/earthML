@@ -577,7 +577,7 @@ def _core_inference(
     source_initialization_times: Mapping[str, Sequence],
     device: torch.device,
     accelerator: str,
-    leadtime: int | float,
+    leadtime: float,
     member: NeuralMember | None,
 ) -> None:
     logger = get_logger()

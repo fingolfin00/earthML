@@ -41,15 +41,14 @@ class LeadtimeDatasets(TypedDict):
 # ==========================================================
 
 def compute_leadtimes(
-    leadtime_value: int | float,
+    leadtime_value: float,
     leadtime_unit: LeadtimeUnit,
 ):
-    if leadtime_unit in {LeadtimeUnit.MONTHS, LeadtimeUnit.YEARS}:
-        if not float(leadtime_value).is_integer():
-            raise ValueError(
-                f"{leadtime_unit.value} leadtime must be an integer, "
-                f"got {leadtime_value}"
-            )
+    if (
+        leadtime_unit in {LeadtimeUnit.MONTHS, LeadtimeUnit.YEARS}
+        and not float(leadtime_value).is_integer()
+    ):
+        raise ValueError(f"{leadtime_unit.value} leadtime must be an integer, got {leadtime_value}")
 
     if leadtime_unit == LeadtimeUnit.YEARS:
         return pd.DateOffset(years=int(leadtime_value))
@@ -63,7 +62,7 @@ def compute_leadtimes(
 
 def compute_valid_times(
     init_times,
-    leadtime_value: int | float,
+    leadtime_value: float,
     leadtime_unit: LeadtimeUnit,
 ):
     init_times = pd.DatetimeIndex(init_times)
@@ -333,7 +332,7 @@ def orography_encoder(
 def seasonal_cycle_encoder(
     ds: xr.Dataset,
     *,
-    leadtime: int | float,
+    leadtime: float,
     leadtime_unit: LeadtimeUnit,
     time_dim: str | None = None,
 ) -> xr.Dataset:
@@ -608,7 +607,7 @@ def dataset_kwargs_from_settings(s: Settings) -> dict:
 
 def make_leadtime_datasets(
     s: Settings,
-    leadtime: int | float,
+    leadtime: float,
     *,
     interpolate_analysis: bool = True,
     materialize: bool = False,
@@ -693,7 +692,7 @@ def extract_period_from_ds(
     an_ds: xr.Dataset,
     start: str,
     end: str,
-    leadtime: int | float,
+    leadtime: float,
     leadtime_unit: LeadtimeUnit,
     interpolate_analysis: bool = True,
     materialize: bool = False,
@@ -778,7 +777,7 @@ def extract_period_from_ds(
 def make_leadtime_pair(
     fc_ds: xr.Dataset,
     an_ds: xr.Dataset,
-    leadtime: int | float,
+    leadtime: float,
     leadtime_unit: LeadtimeUnit,
     start: str,
     end: str,
@@ -1022,7 +1021,7 @@ def make_leadtime_pair(
 def make_train_test_datasets_for_leadtime(
     forecast_ds_path: str | Path | Sequence[str | Path],
     analysis_ds_path: str | Path,
-    leadtime: int | float,
+    leadtime: float,
     leadtime_unit: LeadtimeUnit,
     train_start: str,
     train_end: str,

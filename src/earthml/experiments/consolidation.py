@@ -44,7 +44,7 @@ def prediction_records(
 
 def add_or_set_leadtime(
     ds: xr.Dataset,
-    lt: int | float,
+    lt: float,
 ) -> xr.Dataset:
     # If leadtime already exists as a dimension, select/squeeze it
     if "leadtime" in ds.dims:

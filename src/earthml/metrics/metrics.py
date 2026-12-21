@@ -180,7 +180,7 @@ def core_metrics(
     orography: xr.DataArray | None = None,
     clim_period: ClimPeriod = ClimPeriod.MONTH,
     fair_correction: bool = False,
-) -> xr.Dataset:  
+) -> xr.Dataset:
     time_dim = fc.earthml.guessed_dims.time
     lat_dim = fc.earthml.guessed_dims.latitude
     lon_dim = fc.earthml.guessed_dims.longitude
@@ -593,7 +593,7 @@ def core_metrics(
     spatial_only_dims = (lat_dim, lon_dim)
     reduce_space = all(dim in dims for dim in spatial_only_dims)
 
-    if want(Metric.SCC) and reduce_space:  
+    if want(Metric.SCC) and reduce_space:
         fc_spatial_mean = fc.weighted(weights).mean(spatial_only_dims)
         an_spatial_mean = an.weighted(weights).mean(spatial_only_dims)
 
@@ -1371,16 +1371,16 @@ def _default_period_dim(
 
 
 def _leadtime_offset(
-    leadtime_value: int | float,
+    leadtime_value: float,
     leadtime_unit: LeadtimeUnit,
 ):
     """Convert a numeric leadtime to a calendar/time offset."""
-    if leadtime_unit in {LeadtimeUnit.MONTHS, LeadtimeUnit.YEARS}:
-        if not float(leadtime_value).is_integer():
-            raise ValueError(
-                f"{leadtime_unit.value} leadtime must be an integer, "
-                f"got {leadtime_value}."
-            )
+    if (
+        leadtime_unit in {LeadtimeUnit.MONTHS, LeadtimeUnit.YEARS}
+        and not float(leadtime_value).is_integer()
+    ):
+        raise ValueError(
+            f"{leadtime_unit.value} leadtime must be an integer, got {leadtime_value}")
 
     if leadtime_unit == LeadtimeUnit.YEARS:
         return pd.DateOffset(years=int(leadtime_value))

@@ -53,60 +53,53 @@ from .completion import (
 
 
 __all__ = [
-    # Runtime settings and device selection
-    "RuntimeSettings",
+    "LOG_EXTERNAL_LOGGERS",
     "ExecutionSettings",
-    "InferenceSettings",
-    "resolve_accelerator_and_device",
-
-    # Ablations
-    "replace_setting",
-    "format_ablation_value",
-    "generate_ablation_settings",
-    "finalize_ablation_settings",
-
+    # Artifacts and completion tracking
+    "ExperimentArtifacts",
+    # Completion inspection
+    "ExperimentCompletion",
     # Experiment definitions and tasks
     "ExperimentConfig",
     "ExperimentSpec",
     "ExperimentTask",
-    "experiment_specs",
-    "experiment_members",
-    "experiment_tasks",
+    "ExperimentTaskGroup",
+    "InferenceSettings",
     "ParallelDimension",
+    # Runtime settings and device selection
+    "RuntimeSettings",
     "TaskKey",
     "TaskSelection",
-    "ExperimentTaskGroup",
-    "experiment_task_groups",
-    "select_task_group",
-
-    # Artifacts and completion tracking
-    "ExperimentArtifacts",
-    "training_marker",
-    "inference_marker",
-    "consolidation_marker",
-    "training_is_complete",
-    "experiment_stores",
-
-    # Shared runner and helpers
-    "run_experiments",
-    "LOG_EXTERNAL_LOGGERS",
-    "make_net_kwargs",
-
-    # Training
-    "train",
-
-    # Inference and consolidation
-    "infer_standard_setting",
-    "test_predictions",
-    "load_normalizers",
-    "standard_inference_complete",
-    "consolidate_setting",
     "combine_predictions",
     "consolidate_predictions",
-
-    # Completion inspection
-    "ExperimentCompletion",
-    "inspect_completion",
+    "consolidate_setting",
     "consolidation_is_complete",
+    "consolidation_marker",
+    "experiment_members",
+    "experiment_specs",
+    "experiment_stores",
+    "experiment_task_groups",
+    "experiment_tasks",
+    "finalize_ablation_settings",
+    "format_ablation_value",
+    "generate_ablation_settings",
+    # Inference and consolidation
+    "infer_standard_setting",
+    "inference_marker",
+    "inspect_completion",
     "intermediate_predictions_exist",
+    "load_normalizers",
+    "make_net_kwargs",
+    # Ablations
+    "replace_setting",
+    "resolve_accelerator_and_device",
+    # Shared runner and helpers
+    "run_experiments",
+    "select_task_group",
+    "standard_inference_complete",
+    "test_predictions",
+    # Training
+    "train",
+    "training_is_complete",
+    "training_marker",
 ]

@@ -138,7 +138,7 @@ def _core_train(
     execution: ExecutionSettings,
     device: torch.device,
     accelerator: str,
-    leadtime: int | float | str,
+    leadtime: float | str,
     member: NeuralMember | None = None,
 ):
     logger = get_logger()

@@ -1,428 +1,211 @@
-from importlib.metadata import version as _version
 import importlib
-
+from importlib.metadata import version as _version
 from typing import TYPE_CHECKING
 
 # Register xarray accessor
-from .accessors import earthml as _earthml_accessor
+from .accessors import earthml as _earthml_accessor  # noqa: F401
 
+# ==========================================================
+# Static typing imports
+# ==========================================================
 
 if TYPE_CHECKING:
     from .base import (
+        AggFieldName,
+        ClimPeriod,
         # Definitions and settings
         DataSelection,
-        TimeRange,
+        FieldName,
+        # Fields
+        Fields,
         Leadtime,
         LeadtimeUnit,
-        Region,
-        ClimPeriod,
-        TargetMode,
-        SplitStrategy,
         NormalizationMode,
-        FieldName,
-        AggFieldName,
-        TimeRangeSplit,
+        Region,
         Settings,
-
-        # Dataset I/O
-        open_zarr,
-        open_zarr_var,
-        open_nc,
-        open_nc_var,
-        save_zarr,
-        safe_chunk_spec,
-
-        # Dataset selection
-        get_experiment_configs,
-        get_and_subset_datasets,
-        select_time_range,
-        get_valid_spatial_range,
-        select_leadtimes,
-        ensure_time_coord,
-
-        # Aggregation
-        aggregate_leadtime_ds,
+        SplitStrategy,
+        TargetMode,
+        TimeRange,
+        TimeRangeSplit,
         aggregate_leadtime_da,
         aggregate_leadtime_da_dayweighted,
-
+        # Aggregation
+        aggregate_leadtime_ds,
         # Climatology
         calculate_climatology,
         calculate_save_and_subset_climatologies,
-        select_clim_for_time,
         clim_group_dims,
-        stack_hour_clim,
-        groupby_period,
-
-        # Fields
-        Fields,
-        get_physical_fields,
-        get_physical_climatological_baseline,
+        ensure_time_coord,
+        get_and_subset_datasets,
+        # Dataset selection
+        get_experiment_configs,
         get_physical_anomaly_fields,
+        get_physical_climatological_baseline,
+        get_physical_fields,
+        get_valid_spatial_range,
+        groupby_period,
+        open_nc,
+        open_nc_var,
+        # Dataset I/O
+        open_zarr,
+        open_zarr_var,
+        safe_chunk_spec,
+        save_zarr,
+        select_clim_for_time,
+        select_leadtimes,
+        select_time_range,
+        stack_hour_clim,
     )
-
-    from .misc import (
-        Dask,
-        Table,
+    from .experiments import (
+        LOG_EXTERNAL_LOGGERS,
+        ExecutionSettings,
+        ExperimentArtifacts,
+        ExperimentConfig,
+        ExperimentSpec,
+        ExperimentTask,
+        ExperimentTaskGroup,
+        InferenceSettings,
+        ParallelDimension,
+        RuntimeSettings,
+        TaskKey,
+        TaskSelection,
+        combine_predictions,
+        consolidate_predictions,
+        consolidate_setting,
+        consolidation_marker,
+        experiment_members,
+        experiment_specs,
+        experiment_stores,
+        experiment_task_groups,
+        experiment_tasks,
+        finalize_ablation_settings,
+        format_ablation_value,
+        generate_ablation_settings,
+        infer_standard_setting,
+        inference_marker,
+        load_normalizers,
+        make_net_kwargs,
+        replace_setting,
+        resolve_accelerator_and_device,
+        run_experiments,
+        select_task_group,
+        standard_inference_complete,
+        test_predictions,
+        train,
+        training_is_complete,
+        training_marker,
     )
-
-    from .plots import (
-        PiBRdY,
-        WRdY,
-        SeqBYRd,
-        SeqBPi,
-        SeqPiBRdY,
-        SeqWRdY,
-    )
-
-    from .metrics import (
-        get_metrics,
-    )
-
-    from .neural import (
-        # Model construction
-        build_loss,
-        build_net,
-
-        # Diagnostics
-        diagnostics,
-
-        # Callbacks and modules
-        RichEarlyStopping,
-        LearningRateChangePrinter,
-        EpochLoggingCallback,
-        SplitDataModule,
-        SingleMonthBatchSampler,
-
-        # Datasets
-        XarrayDataset,
-        XarraySubset,
-
-        # Normalization
-        Normalize,
-        MonthlyNormalize,
-        resolve_target_sample_kwargs,
-
-        # Preprocessing types
-        XarrayPair,
-        LeadtimeDatasets,
-        NeuralMember,
-
-        # Preprocessing utilities
-        dataset_kwargs_from_settings,
-        compute_leadtimes,
-        compute_valid_times,
-        infer_initialization_frequency_from_times,
-        infer_initialization_frequency,
-        neural_member_suffix,
-
-        # Encoders
-        set_channel_metadata,
-        temporal_evolution_encoder,
-        spatial_position_encoder,
-        orography_encoder,
-        seasonal_cycle_encoder,
-        average_input_realizations,
-        ensemble_encoder,
-
-        # Dataset construction
-        extract_period_from_ds,
-        make_leadtime_pair,
-        make_init_month_dataset,
-        select_region,
-        select_region_pair,
-        make_region_dataset,
-        make_regional_boxes,
-        drop_zero_valid_target_samples,
-        make_train_test_datasets_for_leadtime,
-        make_leadtime_datasets,
-        target_to_physical,
-        physical_to_target,
-
-        # Reconstruction
-        reconstruct_normalized_fields,
-        reconstruct_normalized_dataset,
-
-        # Normalized fields
-        build_normalized_dataset,
-        load_or_fit_normalizers,
-        save_normalized_fields,
-        get_normalized_baseline,
-        get_normalized_zero_correction_baseline,
-        get_normalized_dataset,
-        get_normalized_fields,
-        convert_to_xarray,
-        convert_to_tensor,
-    )
-
     from .logging import (
         EarthMLLogger,
         LoggingMode,
         ResolvedLoggingMode,
         add_file_handler,
         configure_logging,
-        get_logger,
-        log_renderable,
-        remove_file_handler,
         get_execution_id,
-        logging_scope,
-        resolve_logging_mode,
+        get_logger,
         get_logging_mode,
         interactive_logging,
+        log_renderable,
+        logging_scope,
+        remove_file_handler,
+        resolve_logging_mode,
     )
-
+    from .metrics import (
+        get_metrics,
+    )
+    from .misc import (
+        Dask,
+        Table,
+    )
+    from .neural import (
+        EpochLoggingCallback,
+        LeadtimeDatasets,
+        LearningRateChangePrinter,
+        MonthlyNormalize,
+        NeuralMember,
+        # Normalization
+        Normalize,
+        # Callbacks and modules
+        RichEarlyStopping,
+        SingleMonthBatchSampler,
+        SplitDataModule,
+        # Datasets
+        XarrayDataset,
+        # Preprocessing types
+        XarrayPair,
+        XarraySubset,
+        average_input_realizations,
+        # Model construction
+        build_loss,
+        build_net,
+        # Normalized fields
+        build_normalized_dataset,
+        compute_leadtimes,
+        compute_valid_times,
+        convert_to_tensor,
+        convert_to_xarray,
+        # Preprocessing utilities
+        dataset_kwargs_from_settings,
+        # Diagnostics
+        diagnostics,
+        drop_zero_valid_target_samples,
+        ensemble_encoder,
+        # Dataset construction
+        extract_period_from_ds,
+        get_normalized_baseline,
+        get_normalized_dataset,
+        get_normalized_fields,
+        get_normalized_zero_correction_baseline,
+        infer_initialization_frequency,
+        infer_initialization_frequency_from_times,
+        load_or_fit_normalizers,
+        make_init_month_dataset,
+        make_leadtime_datasets,
+        make_leadtime_pair,
+        make_region_dataset,
+        make_regional_boxes,
+        make_train_test_datasets_for_leadtime,
+        neural_member_suffix,
+        orography_encoder,
+        physical_to_target,
+        reconstruct_normalized_dataset,
+        # Reconstruction
+        reconstruct_normalized_fields,
+        resolve_target_sample_kwargs,
+        save_normalized_fields,
+        seasonal_cycle_encoder,
+        select_region,
+        select_region_pair,
+        # Encoders
+        set_channel_metadata,
+        spatial_position_encoder,
+        target_to_physical,
+        temporal_evolution_encoder,
+    )
+    from .plots import (
+        PiBRdY,
+        SeqBPi,
+        SeqBYRd,
+        SeqPiBRdY,
+        SeqWRdY,
+        WRdY,
+    )
     from .profiling import (
         ProfilingMode,
         TrainingProfiler,
     )
 
-    from .experiments import (
-        RuntimeSettings,
-        ExecutionSettings,
-        InferenceSettings,
-        resolve_accelerator_and_device,
-        replace_setting,
-        format_ablation_value,
-        generate_ablation_settings,
-        finalize_ablation_settings,
-        ExperimentConfig,
-        ExperimentSpec,
-        ExperimentTask,
-        experiment_specs,
-        experiment_members,
-        experiment_tasks,
-        ParallelDimension,
-        TaskKey,
-        TaskSelection,
-        ExperimentTaskGroup,
-        experiment_task_groups,
-        select_task_group,
-        ExperimentArtifacts,
-        training_marker,
-        inference_marker,
-        consolidation_marker,
-        training_is_complete,
-        experiment_stores,
-        run_experiments,
-        LOG_EXTERNAL_LOGGERS,
-        make_net_kwargs,
-        train,
-        infer_standard_setting,
-        test_predictions,
-        load_normalizers,
-        standard_inference_complete,
-        consolidate_setting,
-        combine_predictions,
-        consolidate_predictions,
-    )
-
+# ==========================================================
+# Package metadata
+# ==========================================================
 
 __version__ = _version("earthml")
 
+# ==========================================================
+# Lazy exports
+# ==========================================================
 
-__all__ = [
-    "__version__",
-
-    # Definitions and settings
-    "DataSelection",
-    "TimeRange",
-    "Leadtime",
-    "LeadtimeUnit",
-    "Region",
-    "ClimPeriod",
-    "TargetMode",
-    "SplitStrategy",
-    "NormalizationMode",
-    "FieldName",
-    "AggFieldName",
-    "TimeRangeSplit",
-    "Settings",
-
-    # Dataset I/O
-    "open_zarr",
-    "open_zarr_var",
-    "open_nc",
-    "open_nc_var",
-    "save_zarr",
-    "safe_chunk_spec",
-
-    # Dataset selection
-    "get_experiment_configs",
-    "get_and_subset_datasets",
-    "select_time_range",
-    "get_valid_spatial_range",
-    "select_leadtimes",
-    "ensure_time_coord",
-
-    # Aggregation
-    "aggregate_leadtime_ds",
-    "aggregate_leadtime_da",
-    "aggregate_leadtime_da_dayweighted",
-
-    # Climatology
-    "calculate_climatology",
-    "calculate_save_and_subset_climatologies",
-    "select_clim_for_time",
-    "clim_group_dims",
-    "stack_hour_clim",
-    "groupby_period",
-
-    # Physical fields
-    "Fields",
-    "get_physical_fields",
-    "get_physical_climatological_baseline",
-    "get_physical_anomaly_fields",
-
-    # Misc
-    "Dask",
-    "Table",
-
-    # Colormaps
-    "PiBRdY",
-    "WRdY",
-    "SeqBYRd",
-    "SeqBPi",
-    "SeqPiBRdY",
-    "SeqWRdY",
-
-    # Metrics
-    "get_metrics",
-
-    # Model construction
-    "build_loss",
-    "build_net",
-
-    # Diagnostics
-    "diagnostics",
-
-    # Callbacks and modules
-    "RichEarlyStopping",
-    "LearningRateChangePrinter",
-    "EpochLoggingCallback",
-    "SplitDataModule",
-    "SingleMonthBatchSampler",
-
-    # Datasets
-    "XarrayDataset",
-    "XarraySubset",
-
-    # Normalization
-    "Normalize",
-    "MonthlyNormalize",
-    "resolve_target_sample_kwargs",
-
-    # Preprocessing types
-    "XarrayPair",
-    "LeadtimeDatasets",
-    "NeuralMember",
-
-    # Preprocessing utilities
-    "dataset_kwargs_from_settings",
-    "compute_leadtimes",
-    "compute_valid_times",
-    "infer_initialization_frequency_from_times",
-    "infer_initialization_frequency",
-    "neural_member_suffix",
-
-    # Encoders
-    "set_channel_metadata",
-    "temporal_evolution_encoder",
-    "spatial_position_encoder",
-    "orography_encoder",
-    "seasonal_cycle_encoder",
-    "average_input_realizations",
-    "ensemble_encoder",
-
-    # Dataset construction
-    "extract_period_from_ds",
-    "make_leadtime_pair",
-    "make_init_month_dataset",
-    "select_region",
-    "select_region_pair",
-    "make_region_dataset",
-    "make_regional_boxes",
-    "drop_zero_valid_target_samples",
-    "make_train_test_datasets_for_leadtime",
-    "make_leadtime_datasets",
-    "target_to_physical",
-    "physical_to_target",
-
-    # Reconstruction
-    "reconstruct_normalized_fields",
-    "reconstruct_normalized_dataset",
-
-    # Normalized fields
-    "build_normalized_dataset",
-    "load_or_fit_normalizers",
-    "save_normalized_fields",
-    "get_normalized_baseline",
-    "get_normalized_zero_correction_baseline",
-    "get_normalized_dataset",
-    "get_normalized_fields",
-    "convert_to_xarray",
-    "convert_to_tensor",
-
-    # Logging
-    "EarthMLLogger",
-    "LoggingMode",
-    "ResolvedLoggingMode",
-    "add_file_handler",
-    "configure_logging",
-    "get_logger",
-    "log_renderable",
-    "remove_file_handler",
-    "get_execution_id",
-    "logging_scope",
-    "resolve_logging_mode",
-    "get_logging_mode",
-    "interactive_logging",
-
-    # Profiling
-    "ProfilingMode",
-    "TrainingProfiler",
-
-    # Experiments
-    "RuntimeSettings",
-    "ExecutionSettings",
-    "InferenceSettings",
-    "resolve_accelerator_and_device",
-    "replace_setting",
-    "format_ablation_value",
-    "generate_ablation_settings",
-    "finalize_ablation_settings",
-    "ExperimentConfig",
-    "ExperimentSpec",
-    "ExperimentTask",
-    "experiment_specs",
-    "experiment_members",
-    "experiment_tasks",
-    "ParallelDimension",
-    "TaskKey",
-    "TaskSelection",
-    "ExperimentTaskGroup",
-    "experiment_task_groups",
-    "select_task_group",
-    "ExperimentArtifacts",
-    "training_marker",
-    "inference_marker",
-    "consolidation_marker",
-    "training_is_complete",
-    "experiment_stores",
-    "run_experiments",
-    "LOG_EXTERNAL_LOGGERS",
-    "make_net_kwargs",
-    "train",
-    "infer_standard_setting",
-    "test_predictions",
-    "load_normalizers",
-    "standard_inference_complete",
-    "consolidate_setting",
-    "combine_predictions",
-    "consolidate_predictions",
-]
-
-
-# Lazy dynamic imports
-_EXPORTS = {
+_EXPORTS: dict[str, tuple[str, str]] = {
     # Definitions and settings
     "DataSelection": (".base", "DataSelection"),
     "TimeRange": (".base", "TimeRange"),
@@ -621,6 +404,15 @@ _EXPORTS = {
     "consolidate_predictions": (".experiments", "consolidate_predictions"),
 }
 
+# ==========================================================
+# Public API
+# ==========================================================
+
+__all__ = sorted(["__version__", *_EXPORTS])
+
+# ==========================================================
+# Lazy attribute resolution
+# ==========================================================
 
 def __getattr__(name: str):
     if name in _EXPORTS:

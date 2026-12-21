@@ -5,11 +5,11 @@ from .convnext import ConvNeXtTransformerUNet
 from .gnn import GCN
 
 __all__ = [
-    "get_net_class",
-    "build_net",
-    "list_nets",
-    "SmaAt_UNet",
-    "ConvNeXtTransformerUNet",
-    "WeatherResNetUNet",
     "GCN",
+    "ConvNeXtTransformerUNet",
+    "SmaAt_UNet",
+    "WeatherResNetUNet",
+    "build_net",
+    "get_net_class",
+    "list_nets",
 ]

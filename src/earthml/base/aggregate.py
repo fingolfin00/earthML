@@ -90,7 +90,7 @@ def aggregate_leadtime_ds(
 def aggregate_leadtime_da_dayweighted(
     da: xr.DataArray,
     windows: dict[str, Sequence[int]],
-    init_month: int | float,
+    init_month: float,
     leadtime_dim: str = "leadtime",
     leadtime_agg_coord: str = "seasonal_leadtime",
 ) -> xr.DataArray:
@@ -142,7 +142,7 @@ def aggregate_leadtime_da_dayweighted(
 def aggregate_leadtime_ds_dayweighted(
     ds: xr.Dataset,
     windows: dict[str, Sequence[int]],
-    init_month: int | float,
+    init_month: float,
     leadtime_dim: str = "leadtime",
     leadtime_agg_coord: str = "seasonal_leadtime",
 ) -> xr.Dataset:

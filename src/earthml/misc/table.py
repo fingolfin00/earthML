@@ -1,12 +1,12 @@
-from typing import Any
-from dataclasses import is_dataclass, fields as dc_fields
+from dataclasses import fields as dc_fields
+from dataclasses import is_dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
-
-from rich.table import Table as RichTable
 from rich.highlighter import ReprHighlighter
+from rich.table import Table as RichTable
 
 
 class Table:
@@ -40,7 +40,7 @@ class Table:
 
         has_inner_dicts = self._has_inner_dicts(data)
 
-        highligher = ReprHighlighter()
+        highlighter = ReprHighlighter()
         params_name = "params" if params_name is None else params_name
 
         if nested_rows and has_inner_dicts:
@@ -71,7 +71,7 @@ class Table:
                     self.table.add_row(
                         str(section),
                         "",
-                        highligher(str(values)),
+                        highlighter(str(values)),
                     )
                     continue
 
@@ -88,7 +88,7 @@ class Table:
                     self.table.add_row(
                         section_label,
                         str(metric),
-                        highligher(str(value)),
+                        highlighter(str(value)),
                     )
 
             return
@@ -113,7 +113,7 @@ class Table:
                     if isinstance(v, dict):
                         # Align by key instead of by positional index because
                         # sibling dicts can have different lengths/orders.
-                        row[r].append(highligher(str(v[r])) if r in v else "")
+                        row[r].append(highlighter(str(v[r])) if r in v else "")
                     else:
                         row[r].append("")
 
@@ -123,7 +123,7 @@ class Table:
             self.table.add_column(title or "config", style="magenta")
             self.table.add_column("", style="cyan")
             for k, v in data.items():
-                self.table.add_row(str(k), highligher(str(v)))
+                self.table.add_row(str(k), highlighter(str(v)))
 
     @staticmethod
     def _callable_label(fn: Any) -> str:
@@ -218,20 +218,28 @@ class Table:
                         _depth=_depth + 1,
                     )
                 except Exception:
-                    pass
+                    continue
 
         return repr(obj)
 
-    def _has_inner_dicts (self, d: dict) -> bool:
+    def _has_inner_dicts(self, d: dict) -> bool:
         for v in d.values():
-            if isinstance(v, dict):
+            if isinstance(v, dict) or (
+                isinstance(v, (list, tuple))
+                and any(
+                    isinstance(i, dict) and self._has_inner_dicts(i)
+                    for i in v
+                )
+            ):
                 return True
-            elif isinstance(v, (list, tuple)):
-                if any(isinstance(i, dict) and self._has_inner_dicts(i) for i in v):
-                    return True
+
         return False
 
-    def _get_rowheads (self, d: dict, recursive: bool = False) -> list:
+    def _get_rowheads(
+        self,
+        d: dict,
+        recursive: bool = False,
+    ) -> list:
         rowheads = []
         for v in d.values():
             if isinstance(v, dict):
