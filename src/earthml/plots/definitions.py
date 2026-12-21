@@ -1,5 +1,10 @@
 from typing import Literal
 
+from ..metrics.definitions import ImprovementUnit
+
+ImprovementRepresentation = (
+    ImprovementUnit | Literal["improved_percentage"]
+)
 
 PlotMode = Literal[
     "maps",

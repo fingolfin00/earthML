@@ -1,7 +1,7 @@
 import numpy as np
-
 from matplotlib import colormaps
 from matplotlib.colors import LinearSegmentedColormap, ListedColormap, to_hex
+
 
 def make_smooth_colormap(name, colors, n=48):
     """

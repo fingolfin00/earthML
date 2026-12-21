@@ -2,10 +2,9 @@ import matplotlib.pyplot as plt
 
 from .colormaps import (
     PiBRdY,
-    SeqWRdY,
-    SeqPiBRdY,
     SeqBPi,
-    SeqBYRd,
+    SeqPiBRdY,
+    SeqWRdY,
 )
 
 DEFAULT_PLOT_CONFIG = {
@@ -578,6 +577,12 @@ DEFAULT_IMPROVEMENT_PLOT_CONFIG = {
         "vmin": -0.5,
         "vmax": 0.5,
         "ticks": [-0.5, -0.45, -0.4, -0.35, -0.3, -0.25, -0.2, -0.15, -0.1, -0.05, -0.04, -0.03, -0.02, -0.01, -0.005, 0.005, 0.01, 0.02, 0.03, 0.04, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5],
+        "cmap": plt.get_cmap("RdBu"),
+    },
+    "improved_percentage": {
+        "vmin": 0,
+        "vmax": 100,
+        "ticks": list(range(0, 101, 10)),
         "cmap": plt.get_cmap("RdBu"),
     },
 }
