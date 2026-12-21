@@ -54,7 +54,13 @@ class ArtifactLifecycleTests(TestCase):
         """Run the actual training control flow with a mocked Lightning fit."""
         a, s = self.a, self.s
         dm = Mock(train_dataset=self.dataset, val_dataset=None)
-        trainer = Mock()
+        trainer = Mock(
+            current_epoch=1,
+            early_stopping_callback=SimpleNamespace(
+                best_score=0.1,
+                stopped_epoch=0,
+            ),
+        )
         loaded = (object(), object())
 
         def fit_normalizer(dataset, *, dim, filepath):
@@ -90,6 +96,7 @@ class ArtifactLifecycleTests(TestCase):
             patch.object(training, "build_net"),
             patch.object(training, "SplitDataModule", return_value=dm),
             patch.object(training, "Normalize") as normalize,
+            patch.object(training, "training_recap", return_value=SimpleNamespace(full={})),
             patch.object(training, "print_training_recap"),
             patch.object(training, "TrainingProfiler"),
             patch.object(training, "init_callbacks", return_value=[]),
@@ -211,6 +218,15 @@ class ArtifactLifecycleTests(TestCase):
         for path in combined:
             path.mkdir()
         spec = SimpleNamespace(name=self.a.exp_name)
+        def mock_consolidate_predictions(
+            *,
+            s,
+            data_type,
+            pred_records,
+            output_suffix="corrected",
+        ):
+            path = s.output_dir / f"{data_type}_{output_suffix}.zarr"
+            path.mkdir(parents=True, exist_ok=True)
         def consolidate():
             with (
                 patch.object(inference, "logging_scope", return_value=nullcontext()),
@@ -218,7 +234,7 @@ class ArtifactLifecycleTests(TestCase):
                 patch.object(inference, "experiment_specs", return_value=[spec]),
                 patch.object(inference, "experiment_members", return_value=(None,)),
                 patch.object(inference, "prediction_records", return_value={"train": [(12, None, None, None, self.a.prediction_store("train"))]}),
-                patch.object(inference, "consolidate_predictions"),
+                patch.object(inference, "consolidate_predictions", side_effect=mock_consolidate_predictions),
             ):
                 inference.consolidate_setting(self.s, options=options)
         self.a.inference_marker.unlink()
@@ -227,6 +243,9 @@ class ArtifactLifecycleTests(TestCase):
         self.assertTrue(all(path.is_dir() for path in combined))
         atomic_write_text(self.a.inference_marker, inference._standard_signature(self.s, self.a.exp_name, None, options))
         consolidate()
+        self.assertFalse(any(path.exists() for path in combined))
+        self.assertTrue((self.s.output_dir / "train_corrected.zarr").is_dir())
+        self.assertTrue(consolidation_marker(self.s).is_file())
         self.assertFalse(any(path.exists() for path in combined))
         self.assertTrue(consolidation_marker(self.s).is_file())
 
@@ -238,7 +257,7 @@ class ArtifactLifecycleTests(TestCase):
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target, target_is_directory=True)
         with file_lock(self.lease, shared=True), self.a.lock():
-            inference._remove_normalized_store(link)
+            inference._remove_prediction_store(link)
         self.assertFalse(link.is_symlink())
         self.assertEqual((target / "chunk").read_text(), "keep")
 

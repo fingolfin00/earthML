@@ -29,6 +29,10 @@ class FakeSettings:
     interpolate_analysis: bool = False
 
     @property
+    def output_name(self) -> str:
+        return self.exp_dir.name
+
+    @property
     def output_dir(self):
         return self.exp_dir / "output"
 
