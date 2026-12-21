@@ -91,7 +91,7 @@ class EarthMLClimatology:
         pieces = []
 
         for indices in itertools.product(*[range(ds.sizes[d]) for d in preserve_dims]):
-            indexer = dict(zip(preserve_dims, indices, strict=False))
+            indexer = dict(zip(preserve_dims, indices, strict=True))
 
             sub = ds.isel(indexer)
             sub_ref_time = ref_time.isel(indexer)

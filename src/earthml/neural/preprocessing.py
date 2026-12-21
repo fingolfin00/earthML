@@ -1041,7 +1041,6 @@ def make_train_test_datasets_for_leadtime(
     compute_climatologies: bool = False,
     lead_period_offset: int = 0,
 ) -> LeadtimeDatasets:
-    get_logger()
     source_initialization_times: dict[str, np.ndarray] = {}
 
     dataset_kwargs = dataset_kwargs or {}

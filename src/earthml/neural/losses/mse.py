@@ -357,8 +357,10 @@ class HeteroBiasCorrectionLoss(nn.Module):
             raise ValueError("y_pred and y_true must have the same shape")
         try:
             _ = (y_true - x_input)
-        except RuntimeError:
-            raise ValueError("x_input must be broadcastable to y_true")
+        except RuntimeError as err:
+            raise ValueError(
+                "x_input must be broadcastable to y_true"
+            ) from err
 
         # Variance-normalized MSE term (delegated VarianceNormalizedMSELoss, includes mask validity checks)
         var_norm_mse = self.var_mse(y_pred=y_pred, y_true=y_true, var_field=var_field, mask=mask)

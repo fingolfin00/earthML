@@ -251,8 +251,6 @@ def test_predictions(
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    test_months[:preds_norm.shape[0]]
-
     # Save normalized datasets
     if save_normalized:
         normalized_store = normalized_prediction_store(preds_store)

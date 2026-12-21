@@ -8,7 +8,7 @@ from earthml.neural.module import EarthMLLightningModule
 logger = get_logger(__name__)
 
 
-class GCN(EarthMLLightningModule):
+class GNN(EarthMLLightningModule):
     def __init__(self):
         super().__init__()
         logger.debug("Initializing GCN")
