@@ -5,6 +5,31 @@ from earthml.logging import get_logger
 logger = get_logger(__name__)
 
 
+import xarray as xr
+
+
+def kelvin_to_celsius(
+    da: xr.DataArray,
+    *,
+    default_unit: str = "",
+) -> xr.DataArray:
+    """Convert absolute temperatures from Kelvin to Celsius."""
+
+    unit = da.attrs.get("units") or default_unit
+
+    if unit not in {"K", "Kelvin", "kelvin"}:
+        return da
+
+    attrs = dict(da.attrs)
+
+    out = da - 273.15
+
+    out.attrs = attrs
+    out.attrs["units"] = "°C"
+
+    return out
+
+
 class EarthMLConvert:
     def convert_unit(self, convert_unit_d: dict[Callable, str]):
         # TODO add a description

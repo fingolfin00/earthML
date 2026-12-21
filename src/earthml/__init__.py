@@ -10,6 +10,7 @@ from .accessors import earthml as _earthml_accessor
 # ==========================================================
 
 if TYPE_CHECKING:
+    from .accessors import kelvin_to_celsius
     from .base import (
         AggFieldName,
         ClimPeriod,
@@ -259,6 +260,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     # Misc
     "Dask": (".misc", "Dask"),
     "Table": (".misc", "Table"),
+    "kelvin_to_celsius": (".accessors", "kelvin_to_celsius")
 
     # Colormaps
     "PiBRdY": (".plots", "PiBRdY"),
