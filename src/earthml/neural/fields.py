@@ -1346,6 +1346,95 @@ def reconstruct_normalized_fields(
 
     return ds
 
+
+def open_reconstruction_predictions(
+    s: Settings,
+    split: Literal["train", "val", "test"],
+    leadtime: int,
+    member_index: int,
+) -> xr.Dataset:
+    """Open physical predictions for normalized reconstruction.
+
+    Prefer consolidated predictions and fall back to individual
+    prediction stores for experiments not yet consolidated.
+    """
+
+    # ------------------------------------------------------
+    # Consolidated predictions
+    # ------------------------------------------------------
+
+    consolidated_path = (
+        s.output_dir / f"{split}_corrected.zarr"
+    )
+
+    if consolidated_path.exists():
+        ds = open_zarr(consolidated_path)
+
+        try:
+            if "leadtime" not in ds.dims:
+                raise ValueError(
+                    f"Missing leadtime dimension in {consolidated_path}"
+                )
+
+            selected = ds.sel(
+                leadtime=leadtime,
+                drop=True,
+            )
+
+            if s.neural_ensemble:
+                if "neural_member" not in selected.dims:
+                    raise ValueError(
+                        f"Missing neural_member dimension in {consolidated_path}"
+                    )
+
+                selected = selected.sel(
+                    neural_member=member_index,
+                    drop=True,
+                )
+
+            elif "neural_member" in selected.dims:
+                raise ValueError(
+                    f"Unexpected neural_member dimension in {consolidated_path}"
+                )
+
+        except Exception:
+            ds.close()
+            raise
+
+        selected.set_close(ds.close)
+
+        return selected
+
+    # ------------------------------------------------------
+    # Individual predictions
+    # ------------------------------------------------------
+
+    members = (
+        tuple(sorted(s.neural_members))
+        if s.neural_ensemble
+        else (None,)
+    )
+
+    member = members[member_index]
+    suffix = neural_member_suffix(member)
+
+    exp_dir = (
+        s.exp_dir
+        / f"exp_{leadtime}_{s.leadtime_unit.value}"
+    )
+
+    path = exp_dir / f"{split}_preds{suffix}.zarr"
+
+    if not path.exists():
+        raise FileNotFoundError(
+            "Physical predictions not found:\n"
+            f"  Consolidated: {consolidated_path}\n"
+            f"  Individual:   {path}"
+        )
+
+    return open_zarr(path)
+
+
 def reconstruct_normalized_dataset(
     s: Settings,
     split: Literal["train", "val", "test"],
@@ -1474,16 +1563,12 @@ def reconstruct_normalized_dataset(
                     )
                 )
 
-                path = (
-                    exp_dir / f"{split}_preds{suffix}.zarr"
+                physical_predictions = open_reconstruction_predictions(
+                    s=s,
+                    split=split,
+                    leadtime=lt,
+                    member_index=member_index,
                 )
-
-                if not path.exists():
-                    raise FileNotFoundError(
-                        f"Physical predictions not found: {path}"
-                    )
-
-                physical_predictions = open_zarr(path)
 
                 try:
                     ds = reconstruct_normalized_fields(
