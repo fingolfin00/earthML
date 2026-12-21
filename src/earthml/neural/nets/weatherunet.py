@@ -2,8 +2,8 @@ import torch
 from torch import nn
 from torchvision import models
 
-from earthml.logging import get_logger
-from earthml.neural.module import EarthMLLightningModule
+from ...logging import get_logger
+from ..module import EarthMLLightningModule
 
 logger = get_logger(__name__)
 

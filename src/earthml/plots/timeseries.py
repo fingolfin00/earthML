@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
+
 from matplotlib.axes import Axes
 from matplotlib.dates import date2num
 from matplotlib.figure import Figure

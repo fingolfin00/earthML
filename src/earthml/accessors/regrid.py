@@ -13,8 +13,8 @@ import xarray as xr
 from scipy.interpolate import griddata
 from scipy.spatial import Delaunay, QhullError
 
-from earthml.base import Region
-from earthml.logging import get_logger
+from ..base import Region
+from ..logging import get_logger
 
 logger = get_logger(__name__)
 

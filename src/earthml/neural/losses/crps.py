@@ -2,12 +2,12 @@
 import torch
 from torch import nn
 
-from earthml.neural.metrics import expand_mask_to
-
+from ..metrics import expand_mask_to
 
 # -------------------------
 # EmpiricalCRPSLoss
 # -------------------------
+
 class EmpiricalCRPSLoss(nn.Module):
     """
     Empirical CRPS for ensemble predictions when realizations are packed into

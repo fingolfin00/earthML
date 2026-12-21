@@ -2,7 +2,7 @@ from typing import cast
 
 import xarray as xr
 
-from earthml.base import Dims
+from ..base import Dims
 
 from .climatology import EarthMLClimatology
 from .convert import EarthMLConvert

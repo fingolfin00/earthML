@@ -12,15 +12,15 @@ import torch
 import xarray as xr
 from torch.utils.data import DataLoader
 
-from earthml.base import Settings, atomic_write_text, safe_chunk_spec, save_zarr
-from earthml.logging import (
+from ..base import Settings, atomic_write_text, safe_chunk_spec, save_zarr
+from ..logging import (
     get_logger,
     interactive_logging,
     log_renderable,
     logging_scope,
 )
-from earthml.misc import Table
-from earthml.neural import (
+from ..misc import Table
+from ..neural import (
     MonthlyNormalize,
     NeuralMember,
     Normalize,

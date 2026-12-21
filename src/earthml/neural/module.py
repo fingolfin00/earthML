@@ -12,8 +12,8 @@ from torch import nn
 from torch.utils.data import BatchSampler, DataLoader
 from torchmetrics import MetricCollection
 
-from earthml.base import SplitStrategy
-from earthml.logging import get_logger
+from ..base import SplitStrategy
+from ..logging import get_logger
 
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (

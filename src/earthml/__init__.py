@@ -260,7 +260,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     # Misc
     "Dask": (".misc", "Dask"),
     "Table": (".misc", "Table"),
-    "kelvin_to_celsius": (".accessors", "kelvin_to_celsius")
+    "kelvin_to_celsius": (".accessors", "kelvin_to_celsius"),
 
     # Colormaps
     "PiBRdY": (".plots", "PiBRdY"),

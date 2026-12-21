@@ -9,9 +9,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from earthml.logging import get_logger
-from earthml.neural.module import EarthMLLightningModule
-from earthml.neural.utils import resolve_loss
+from ...logging import get_logger
+from ..module import EarthMLLightningModule
+from ..utils import resolve_loss
 
 from .utils import GeoPadConv2d, make_norm
 

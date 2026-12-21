@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from earthml.neural.metrics import expand_mask_to
+from ..metrics import expand_mask_to
 
 # -------------------------
 # GaussianNLLFromLogits
@@ -50,4 +50,3 @@ class GaussianNLLFromLogits(nn.Module):
 
         valid_count = valid_count.clamp_min(self.eps)
         return nll_elem.sum() / valid_count
-

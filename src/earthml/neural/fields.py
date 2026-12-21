@@ -8,16 +8,16 @@ import torch
 import xarray as xr
 from torch.utils.data import DataLoader
 
-from earthml.base.climatology import select_clim_for_time
-from earthml.base.datasets import (
+from ..base.climatology import select_clim_for_time
+from ..base.datasets import (
     open_zarr,
     safe_chunk_spec,
     save_zarr,
     select_time_range,
 )
-from earthml.base.definitions import TimeRangeSplit
-from earthml.base.fields import Fields
-from earthml.base.settings import Settings
+from ..base.definitions import TimeRangeSplit
+from ..base.fields import Fields
+from ..base.settings import Settings
 
 from .dataset import XarrayDataset
 from .normalize import (

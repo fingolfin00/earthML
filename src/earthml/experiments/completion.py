@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from earthml.base import Settings
+from ..base import Settings
 
 from .artifacts import (
     ExperimentArtifacts,

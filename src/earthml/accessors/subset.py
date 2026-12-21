@@ -3,8 +3,8 @@ from collections.abc import Sequence
 import numpy as np
 import xarray as xr
 
-from earthml.base import DataSelection
-from earthml.logging import get_logger
+from ..base import DataSelection
+from ..logging import get_logger
 
 logger = get_logger(__name__)
 

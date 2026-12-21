@@ -13,15 +13,15 @@ from lightning.pytorch.callbacks import (
 )
 from lightning.pytorch.loggers import TensorBoardLogger
 
-from earthml.base import Settings, atomic_write_text
-from earthml.logging import (
+from ..base import Settings, atomic_write_text
+from ..logging import (
     diagnostic_enabled,
     get_logger,
     get_logging_mode,
     interactive_logging,
     logging_scope,
 )
-from earthml.neural import (
+from ..neural import (
     EpochLoggingCallback,
     LearningRateChangePrinter,
     NeuralMember,
@@ -31,7 +31,7 @@ from earthml.neural import (
     XarrayDataset,
     build_net,
 )
-from earthml.profiling import TrainingProfiler
+from ..profiling import TrainingProfiler
 
 from .artifacts import (
     ExperimentArtifacts,

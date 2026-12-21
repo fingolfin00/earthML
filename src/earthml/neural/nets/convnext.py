@@ -6,8 +6,8 @@ from timm.layers.drop import DropPath
 from timm.layers.weight_init import trunc_normal_
 from torch import nn
 
-from earthml.neural.module import EarthMLLightningModule
-from earthml.neural.utils import resolve_loss
+from ..module import EarthMLLightningModule
+from ..utils import resolve_loss
 
 from .utils import GeoPadConv2d
 

@@ -13,6 +13,7 @@ from .definitions import (
     LeadtimeAgg,
     MetricAgg,
     MetricKind,
+    NeuralAgg,
     PeriodReference,
     RealizationAgg,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "Metric",
     "MetricAgg",
     "MetricKind",
+    "NeuralAgg",
     "PeriodReference",
     "RealizationAgg",
     "average_metric_fields",

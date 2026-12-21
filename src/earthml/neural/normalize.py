@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, Literal
 import joblib
 import torch
 
-from earthml.base.definitions import NormalizationMode
-from earthml.logging import get_logger
+from ..base.definitions import NormalizationMode
+from ..logging import get_logger
 
 if TYPE_CHECKING:
-    from earthml.base.settings import Settings
-
+    from ..base.settings import Settings
     from .dataset import XarrayDataset, XarraySubset
 
 logger = get_logger(__name__)

@@ -9,11 +9,11 @@ import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
 
-from earthml.base.climatology import calculate_climatology, select_clim_for_time
-from earthml.base.datasets import open_zarr, safe_chunk_spec
-from earthml.base.definitions import ClimPeriod, LeadtimeUnit, Region, TargetMode
-from earthml.base.settings import Settings
-from earthml.logging import get_logger
+from ..base.climatology import calculate_climatology, select_clim_for_time
+from ..base.datasets import open_zarr, safe_chunk_spec
+from ..base.definitions import ClimPeriod, LeadtimeUnit, Region, TargetMode
+from ..base.settings import Settings
+from ..logging import get_logger
 
 from .dataset import XarrayDataset
 

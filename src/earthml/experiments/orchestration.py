@@ -5,9 +5,9 @@ from itertools import product
 from pathlib import Path
 from typing import Any, Literal
 
-from earthml.base import ClimPeriod, Settings
-from earthml.logging import get_logger
-from earthml.neural import NeuralMember, make_regional_boxes
+from ..base import ClimPeriod, Settings
+from ..logging import get_logger
+from ..neural import NeuralMember, make_regional_boxes
 
 # ==========================================================
 # Ablation configurations

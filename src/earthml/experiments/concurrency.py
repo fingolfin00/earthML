@@ -9,8 +9,8 @@ never acquires an individual task lock. Do not nest configuration leases.
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 
-from earthml.base import Settings, file_lock
-from earthml.logging import get_logger
+from ..base import Settings, file_lock
+from ..logging import get_logger
 
 
 def validate_configuration(
@@ -47,7 +47,7 @@ def validate_uninitialized_configuration(
         s.output_dir.glob("*.zarr")
     ):
         raise RuntimeError(f"Missing config.json with existing artifacts: {s.exp_dir}")
-    
+
 
 @contextmanager
 def configuration_scope(

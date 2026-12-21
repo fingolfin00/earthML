@@ -1,9 +1,8 @@
 import logging
-
 import torch
 
-from earthml.base import Settings
-from earthml.neural import XarrayDataset
+from ..base import Settings
+from ..neural import XarrayDataset
 
 LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings", *tuple(name for name in ("lightning.pytorch", "lightning.fabric") if not logging.getLogger(name).propagate))
 
@@ -113,4 +112,3 @@ def make_net_kwargs(
         **common_net_kwargs,
         **s.extra_net_kwargs,
     }
-

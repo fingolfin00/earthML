@@ -1,6 +1,7 @@
 from enum import StrEnum
 from typing import Literal
 
+
 MetricKind = Literal["scalar", "maps", "time_lon", "time_lat", "timeseries"]
 LeadtimeAgg = Literal["single", "aggregated", "seasonal_window"]
 RealizationAgg = Literal["member", "ensemble_mean"]

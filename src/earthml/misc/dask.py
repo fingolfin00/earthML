@@ -8,7 +8,7 @@ import numpy as np
 import psutil
 from dask.distributed import Client, LocalCluster
 
-from earthml.logging import get_logger
+from ..logging import get_logger
 
 logger = get_logger(__name__)
 

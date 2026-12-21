@@ -4,7 +4,7 @@ from collections.abc import Collection
 import numpy as np
 import xarray as xr
 
-from earthml.base import Dims
+from ..base import Dims
 
 
 class EarthMLDims:

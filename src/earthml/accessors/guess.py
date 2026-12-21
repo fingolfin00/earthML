@@ -4,7 +4,7 @@ from typing import Literal
 import cf_xarray
 import xarray as xr
 
-from earthml.base import Dims
+from ..base import Dims
 
 # Constants
 DIM_NAMES = {

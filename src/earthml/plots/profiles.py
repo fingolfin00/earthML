@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
+
 from matplotlib.axes import Axes
 from matplotlib.patches import Patch
 from matplotlib.typing import ColorType

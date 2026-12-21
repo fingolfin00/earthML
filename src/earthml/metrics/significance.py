@@ -4,7 +4,7 @@ import numpy as np
 import xarray as xr
 from rich.progress import track
 
-from earthml.base import ClimPeriod, aggregate_leadtime_da
+from ..base import ClimPeriod, aggregate_leadtime_da
 
 from .improvement import metric_difference_improvement
 from .metrics import (

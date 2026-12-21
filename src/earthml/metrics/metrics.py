@@ -9,8 +9,8 @@ import xrft
 import xskillscore as xs
 from scipy.stats import kendalltau
 
-from earthml.base import ClimPeriod, LeadtimeUnit, aggregate_leadtime_da
-from earthml.base.climatology import clim_group_dims, groupby_period, stack_hour_clim
+from ..base import ClimPeriod, LeadtimeUnit, aggregate_leadtime_da
+from ..base.climatology import clim_group_dims, groupby_period, stack_hour_clim
 
 from .definitions import (
     DETERMINISTIC_METRICS,

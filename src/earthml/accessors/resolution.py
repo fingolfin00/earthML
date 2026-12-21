@@ -4,7 +4,7 @@ import numpy as np
 import numpy.typing as npt
 import xarray as xr
 
-from earthml.logging import get_logger
+from ..logging import get_logger
 
 logger = get_logger(__name__)
 

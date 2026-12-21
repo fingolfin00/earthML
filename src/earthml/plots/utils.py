@@ -15,7 +15,7 @@ from matplotlib.colors import (
 from matplotlib.font_manager import FontProperties
 from matplotlib.typing import ColorType
 
-from earthml.base import Settings
+from ..base import Settings
 
 from .defaults import (
     DEFAULT_IMPROVEMENT_PLOT_CONFIG,

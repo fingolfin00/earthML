@@ -7,8 +7,8 @@ import torch
 import xarray as xr
 from torch.utils.data import Dataset
 
-from earthml.base import ClimPeriod
-from earthml.logging import get_logger
+from ..base import ClimPeriod
+from ..logging import get_logger
 
 from .channels import ChannelInfo, validate_channels
 from .normalize import resolve_target_sample_kwargs

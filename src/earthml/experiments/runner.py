@@ -6,9 +6,9 @@ from itertools import groupby
 import torch
 import xarray as xr
 
-from earthml.base import Settings
-from earthml.logging import get_logger
-from earthml.neural import (
+from ..base import Settings
+from ..logging import get_logger
+from ..neural import (
     LeadtimeDatasets,
     NeuralMember,
     XarrayDataset,

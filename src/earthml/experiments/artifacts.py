@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from earthml.base import Settings, file_lock
-from earthml.neural import NeuralMember, neural_member_suffix
+from ..base import Settings, file_lock
+from ..neural import NeuralMember, neural_member_suffix
 
 
 @dataclass(frozen=True)

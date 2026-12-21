@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from earthml.base import Settings, atomic_write_text
-from earthml.logging import get_logger, get_logging_mode, log_renderable
-from earthml.misc import Table
-from earthml.neural import (
+from ..base import Settings, atomic_write_text
+from ..logging import get_logger, get_logging_mode, log_renderable
+from ..misc import Table
+from ..neural import (
     NeuralMember,
     Normalize,
     SplitDataModule,

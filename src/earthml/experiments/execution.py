@@ -4,7 +4,7 @@ from typing import Literal
 
 import torch
 
-from earthml.profiling import ProfilingMode
+from ..profiling import ProfilingMode
 
 
 @dataclass(frozen=True)

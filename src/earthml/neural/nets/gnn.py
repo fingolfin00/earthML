@@ -2,8 +2,8 @@ import torch
 from torch_geometric.data import Data
 from torch_geometric.nn import GCNConv
 
-from earthml.logging import get_logger
-from earthml.neural.module import EarthMLLightningModule
+from ...logging import get_logger
+from ..module import EarthMLLightningModule
 
 logger = get_logger(__name__)
 
