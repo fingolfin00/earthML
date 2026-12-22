@@ -1,6 +1,8 @@
 from collections.abc import Sequence
 from typing import Literal, cast
 
+import hashlib
+
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -225,6 +227,37 @@ def calculate_climatology(
     return cast(T_Xarray, clim)
 
 
+def _select_climatology_times(
+    da: T_Xarray,
+    times: pd.DatetimeIndex,
+    label: str,
+) -> T_Xarray:
+    time_dim = da.earthml.guessed_dims.time
+
+    if time_dim is None:
+        raise ValueError(
+            f"Could not determine {label} time dimension."
+        )
+
+    available_times = pd.DatetimeIndex(
+        da[time_dim].values
+    )
+
+    missing_times = times.difference(available_times)
+
+    if len(missing_times) > 0:
+        raise ValueError(
+            f"{label} is missing {len(missing_times)} "
+            "initialization timestamps required for "
+            "the requested climatology. "
+            f"First missing timestamp: {missing_times[0]}"
+        )
+
+    return da.sel(
+        {time_dim: times.values}
+    )
+
+
 def calculate_save_and_subset_climatologies(
     s: Settings,
     leadtime_units: LeadtimeUnit,
@@ -243,6 +276,7 @@ def calculate_save_and_subset_climatologies(
     coord_rename_fc: Sequence[Sequence[str]] | None = None,
     coord_rename_an: Sequence[Sequence[str]] | None = None,
     include_mlfc: bool = True,
+    climatology_times: pd.DatetimeIndex | np.ndarray | None = None,
 ) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset | None]:
     clim_time_range = time_range or (s.train_start, s.train_end)
     region_label = s.region_name or "global"
@@ -251,6 +285,35 @@ def calculate_save_and_subset_climatologies(
     end_label = pd.Timestamp(clim_time_range[1]).strftime("%Y%m%dT%H%M%S")
 
     clim_label = f"{clim_period}_{start_label}_{end_label}"
+
+    # Include explicit initialization coverage in the cache identity
+    if climatology_times is not None:
+
+        climatology_times = (
+            pd.DatetimeIndex(climatology_times)
+            .as_unit("ns")
+            .unique()
+            .sort_values()
+        )
+
+        if climatology_times.empty:
+            raise ValueError(
+                "Climatology timestamp selection is empty."
+            )
+
+        if climatology_times.hasnans:
+            raise ValueError(
+                "Climatology timestamp selection contains NaT."
+            )
+
+        times_hash = hashlib.sha256(
+            climatology_times.asi8.astype("<i8").tobytes()
+        ).hexdigest()[:16]
+
+        clim_label += (
+            f"_nt{len(climatology_times)}"
+            f"_th{times_hash}"
+        )
 
     if rolling_window is not None:
         clim_label += (
@@ -321,7 +384,7 @@ def calculate_save_and_subset_climatologies(
             leadtime_units=leadtime_units,
             lat_range=lat_range,
             lon_range=lon_range,
-            time_range=time_range,
+            time_range=clim_time_range,
             time_start=time_start,
             interpolate=interpolate,
             engine=engine,
@@ -329,8 +392,35 @@ def calculate_save_and_subset_climatologies(
             coord_rename_fc=coord_rename_fc,
             coord_rename_an=coord_rename_an,
         )
+
         fc = fc[s.var_file_fc]
         an = an[s.var_file_an]
+
+        if climatology_times is not None:
+
+            fc = _select_climatology_times(
+                fc,
+                climatology_times,
+                label="FC",
+            )
+
+            an = _select_climatology_times(
+                an,
+                climatology_times,
+                label="AN",
+            )
+
+            if has_mlfc and mlfc is not None:
+                mlfc = _select_climatology_times(
+                    mlfc,
+                    climatology_times,
+                    label="MLFC",
+                )
+
+            print(
+                "Selected initialization timestamps for climatology:",
+                len(climatology_times),
+            )
 
     mlfc_clim = None
     if has_mlfc:
@@ -354,30 +444,17 @@ def calculate_save_and_subset_climatologies(
                     f"climatology period: {clim_time_range}"
                 )
 
-            # Ensure MLFC covers the same initialization times as FC.
+            # Ensure MLFC covers the same initialization times as FC
             fc_time_dim = fc.earthml.guessed_dims.time
 
             fc_times = pd.DatetimeIndex(
                 fc[fc_time_dim].values
             )
 
-            mlfc_times = pd.DatetimeIndex(
-                mlfc[time_dim].values
-            )
-
-            missing_times = fc_times.difference(mlfc_times)
-
-            if len(missing_times) > 0:
-                raise ValueError(
-                    f"MLFC is missing {len(missing_times)} "
-                    "initialization timestamps required for "
-                    "the requested climatology period "
-                    f"{clim_time_range}. "
-                    f"First missing timestamp: {missing_times[0]}"
-                )
-
-            mlfc = mlfc.sel(
-                {time_dim: fc_times.values}
+            mlfc = _select_climatology_times(
+                mlfc,
+                fc_times,
+                label="MLFC",
             )
 
             print(
