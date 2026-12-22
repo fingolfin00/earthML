@@ -365,8 +365,9 @@ def get_physical_climatological_baseline(
     interpolate: bool = True,
     recalculate_climatology: bool = False,
     build_analysis: bool = True,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> xr.DataArray:
-    """Conventional climatological bias correction in physical space."""
+    """Conventional climatological bias correction in physical space"""
 
     valid_clim_time_range = select_time_range(
         s,
@@ -390,6 +391,7 @@ def get_physical_climatological_baseline(
             interpolate=interpolate,
             build_analysis=build_analysis,
             include_mlfc=False,
+            climatology_times=climatology_times,
         )
     )
 
@@ -456,8 +458,9 @@ def get_physical_anomaly_fields(
     interpolate: bool = True,
     recalculate_climatology: bool = True,
     build_analysis: bool = True,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> Fields:
-    """Calculate physical anomalies relative to model-specific climatologies."""
+    """Calculate physical anomalies relative to model-specific climatologies"""
 
     valid_clim_time_range = select_time_range(
         s,
@@ -492,6 +495,7 @@ def get_physical_anomaly_fields(
             build_analysis=build_analysis,
             coord_rename_fc=None,
             coord_rename_an=None,
+            climatology_times=climatology_times,
         )
     )
 
