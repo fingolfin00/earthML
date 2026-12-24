@@ -86,6 +86,9 @@ if TYPE_CHECKING:
         inference_marker,
         load_normalizers,
         make_net_kwargs,
+        print_month_sampler_diagnostics,
+        print_normalization_diagnostics,
+        print_training_recap,
         replace_setting,
         resolve_accelerator_and_device,
         run_experiments,
@@ -404,6 +407,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "consolidate_setting": (".experiments", "consolidate_setting"),
     "combine_predictions": (".experiments", "combine_predictions"),
     "consolidate_predictions": (".experiments", "consolidate_predictions"),
+
+    # Summary
+    "print_month_sampler_diagnostics": (".experiments", "print_month_sampler_diagnostics"),
+    "print_normalization_diagnostics": (".experiments", "print_normalization_diagnostics"),
+    "print_training_recap": (".experiments", "print_training_recap"),
 }
 
 # ==========================================================

@@ -48,6 +48,11 @@ from .orchestration import (
     select_task_group,
 )
 from .runner import run_experiments
+from .summary import (
+    print_training_recap,
+    print_normalization_diagnostics,
+    print_month_sampler_diagnostics,
+)
 from .training import train
 from .utils import LOG_EXTERNAL_LOGGERS, make_net_kwargs
 
@@ -89,6 +94,10 @@ __all__ = [
     "intermediate_predictions_exist",
     "load_normalizers",
     "make_net_kwargs",
+    # Print
+    "print_training_recap",
+    "print_normalization_diagnostics",
+    "print_month_sampler_diagnostics",
     # Ablations
     "replace_setting",
     "resolve_accelerator_and_device",
