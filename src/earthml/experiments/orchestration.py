@@ -143,9 +143,7 @@ def generate_ablation_settings(
             yield name, s
 
     else:
-        raise ValueError(
-            f"Unsupported ablation mode: {mode!r}"
-        )
+        raise ValueError(f"Unsupported ablation mode: {mode!r}")
 
 
 def finalize_ablation_settings(
@@ -159,6 +157,8 @@ def finalize_ablation_settings(
     paths = set()
 
     for name, s in configurations:
+        s.validate_resolved()
+
         s = replace(
             s,
             extra_suffix_folder=(
@@ -169,9 +169,7 @@ def finalize_ablation_settings(
         )
 
         if s.exp_dir in paths:
-            raise ValueError(
-                f"Ablation configurations produce duplicate output paths: {s.exp_dir}"
-            )
+            raise ValueError(f"Ablation configurations produce duplicate output paths: {s.exp_dir}")
 
         paths.add(s.exp_dir)
         result.append((name, s))
@@ -226,9 +224,7 @@ class ExperimentConfig:
                         self.extra_configurations(base)
                     )
 
-                configurations = finalize_ablation_settings(
-                    configurations
-                )
+                configurations = finalize_ablation_settings(configurations)
 
                 for _, s in configurations:
                     if s.exp_dir in paths:

@@ -633,6 +633,13 @@ class Settings:
         )
 
 
+    def validate_resolved(self) -> None:
+        """Validate settings after experiment-specific fields are resolved"""
+
+        if self.var_fc in self.extra_input_variables:
+            raise ValueError(f"extra_input_variables cannot contain var_fc ({self.var_fc!r})")
+
+
     def __post_init__(self) -> None:
         # Frozen dataclasses are only shallowly immutable. Copy containers so
         # callers and dataclasses.replace() do not share mutable configuration.
@@ -723,19 +730,10 @@ class Settings:
             not isinstance(var, str) or not var.strip()
             for var in self.extra_input_variables
         ):
-            raise ValueError(
-                "extra_input_variables must contain non-empty strings."
-            )
+            raise ValueError("extra_input_variables must contain non-empty strings")
 
         if len(set(self.extra_input_variables)) != len(self.extra_input_variables):
-            raise ValueError(
-                "extra_input_variables cannot contain duplicates."
-            )
-
-        if self.var_fc in self.extra_input_variables:
-            raise ValueError(
-                "extra_input_variables cannot contain var_fc."
-            )
+            raise ValueError("extra_input_variables cannot contain duplicates")
 
         if not isinstance(self.loss_kwargs, dict):
             raise TypeError("loss_kwargs must be a dictionary.")
