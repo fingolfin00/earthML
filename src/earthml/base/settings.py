@@ -619,11 +619,23 @@ class Settings:
         return {f.name for f in fields(cls)}
 
 
-    def equals(self, other: "Settings", *, ignore: set[str] | None = None) -> bool:
-        return self.comparison_key(ignore=ignore) == other.comparison_key(ignore=ignore)
+    def equals(
+        self,
+        other: "Settings",
+        *,
+        ignore: set[str] | None = None,
+    ) -> bool:
+        return not self.config_differences(
+            other,
+            ignore=ignore,
+        )
 
 
-    def comparison_key(self, *, ignore: set[str] | None = None) -> str:
+    def comparison_key(
+        self,
+        *,
+        ignore: set[str] | None = None,
+    ) -> str:
         return json.dumps(self.config_dict(ignore=ignore), sort_keys=True)
 
 
@@ -668,13 +680,14 @@ class Settings:
             old_value = previous.get(key)
             new_value = current.get(key)
 
-            if json.dumps(old_value, sort_keys=True) != json.dumps(new_value, sort_keys=True):
+            if old_value != new_value:
                 differences[key] = (
                     old_value,
                     new_value,
                 )
 
         return differences
+
 
     def check_existing_config(
         self,
