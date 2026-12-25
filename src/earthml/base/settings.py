@@ -244,6 +244,62 @@ class Settings:
         )
 
     @property
+    def output_name_fields(self) -> set[str]:
+        """Settings fields already represented in the output name."""
+
+        names = {
+            "var_fc",
+            "var_an",
+            "region_name",
+            "target_mode",
+            "extra_input_variables",
+            "train_subsamples",
+            "val_subsamples",
+            "climatology_encoding",
+            "climatology_error_encoding",
+            "temporal_evolution_encoding",
+            "ensemble_encoding",
+            "spatial_encoding",
+            "orography_encoding",
+            "input_realization_avg",
+            "separate_training_by_init_period",
+            "regional_training",
+            "channel_representation",
+            "lead_period_offset",
+            "normalization",
+            "normalization_input_mean",
+            "normalization_input_std",
+            "normalization_target_mean",
+            "normalization_target_std",
+            "net_name",
+            "loss_name",
+        }
+
+        if self.target_mode in (
+            "anomaly",
+            "anomaly_residual",
+            "anomaly_residual_realization",
+        ):
+            names.add("clim_period")
+
+        if self.channel_representation != "init_period":
+            names.add("seasonal_encoding")
+
+        if self.regional_training:
+            names.update({
+                "regional_training_lon_size",
+                "regional_training_lat_size",
+            })
+
+        if self.normalization_target_mean == "sample":
+            names.add("sample_target_mean")
+
+        if self.normalization_target_std == "sample":
+            names.add("sample_target_std")
+
+        return names
+
+    @property
     def output_name(self) -> str:
         parts = [
             self.var_fc,
