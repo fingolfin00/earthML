@@ -384,13 +384,13 @@ def _standard_signature(
 
     return "\n".join(
         [
-            f"config={s.config_hash}",
+            # f"config={s.config_hash}",
             f"weights={options.weights}",
             f"interpolate_analysis={s.interpolate_analysis}",
             f"normalized={options.save_normalized_fields}",
-            f"deterministic={options.deterministic}",
-            f"cudnn_benchmark={options.cudnn_benchmark}",
-            f"channels_last={options.channels_last}"
+            # f"deterministic={options.deterministic}",
+            # f"cudnn_benchmark={options.cudnn_benchmark}",
+            # f"channels_last={options.channels_last}"
         ]
         + [f"{path.name}:{path.stat().st_mtime_ns}:{path.stat().st_size}" for path in paths]
     ) + "\n"
@@ -464,7 +464,7 @@ def _consolidation_manifest(
 
     return {
         "version": 1,
-        "config_hash": s.config_hash,
+        # "config_hash": s.config_hash,
         "tasks": tasks,
         "outputs": sorted(outputs),
     }
