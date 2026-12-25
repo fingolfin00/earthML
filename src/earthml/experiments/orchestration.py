@@ -86,6 +86,61 @@ def format_ablation_value(value: Any) -> str:
     )
 
 
+def ablation_output_suffix(
+    base: Settings,
+    s: Settings,
+) -> str:
+    """Describe ablation parameters not represented in the output name"""
+
+    differences = s.config_differences(base)
+
+    represented_fields = s.output_name_fields | {
+        "extra_suffix_folder",
+    }
+
+    parts = []
+
+    def append_difference(
+        parameter: str,
+        old_value: Any,
+        new_value: Any,
+    ) -> None:
+        if old_value == new_value:
+            return
+
+        if isinstance(old_value, dict) and isinstance(new_value, dict):
+            for key in sorted(old_value.keys() | new_value.keys()):
+                if key not in new_value:
+                    parts.append(
+                        f"{parameter}_{key}_removed"
+                    )
+                    continue
+
+                append_difference(
+                    f"{parameter}_{key}",
+                    old_value.get(key),
+                    new_value[key],
+                )
+
+            return
+
+        parts.append(
+            f"{parameter}_{format_ablation_value(new_value)}"
+        )
+
+    for parameter, (old_value, new_value) in differences.items():
+        if parameter in represented_fields:
+            continue
+
+        append_difference(
+            parameter,
+            old_value,
+            new_value,
+        )
+
+    return "__".join(parts)
+
+
 def generate_ablation_settings(
     base: Settings,
     ablations: Mapping[str, Sequence[Any]],
@@ -147,29 +202,46 @@ def generate_ablation_settings(
 
 
 def finalize_ablation_settings(
+    base: Settings,
     configurations: Iterable[tuple[str, Settings]],
 ) -> list[tuple[str, Settings]]:
-    """Append ablation names to output suffixes and reject path collisions.
+    """Finalize ablation output names and reject path collisions"""
 
-    Call once, after generating ablations and adding any manual configurations.
-    """
     result = []
     paths = set()
 
     for name, s in configurations:
         s.validate_resolved()
 
+        suffix = ablation_output_suffix(
+            base,
+            s,
+        )
+
         s = replace(
             s,
-            extra_suffix_folder=(
-                f"{s.extra_suffix_folder}_{name}".strip("_")
-                if name
-                else s.extra_suffix_folder
+            extra_suffix_folder="_".join(
+                filter(
+                    None,
+                    (
+                        s.extra_suffix_folder,
+                        suffix,
+                    ),
+                )
             ),
         )
 
+        if len(s.output_name.encode("utf-8")) > 255:
+            raise ValueError(
+                "Experiment output name exceeds 255 bytes: "
+                f"{s.output_name}"
+            )
+
         if s.exp_dir in paths:
-            raise ValueError(f"Ablation configurations produce duplicate output paths: {s.exp_dir}")
+            raise ValueError(
+                "Ablation configurations produce duplicate "
+                f"output paths: {s.exp_dir}"
+            )
 
         paths.add(s.exp_dir)
         result.append((name, s))
@@ -224,7 +296,10 @@ class ExperimentConfig:
                         self.extra_configurations(base)
                     )
 
-                configurations = finalize_ablation_settings(configurations)
+                configurations = finalize_ablation_settings(
+                    base,
+                    configurations,
+                )
 
                 for _, s in configurations:
                     if s.exp_dir in paths:
