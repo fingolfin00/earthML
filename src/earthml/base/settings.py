@@ -26,6 +26,7 @@ CONFIG_COMPARE_IGNORE = {
     "exp_root_dir",
     "plot_root_dir",
     "profiling_root_dir",
+    "extra_suffix_folder",
 }
 
 
