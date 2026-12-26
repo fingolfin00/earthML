@@ -319,44 +319,112 @@ class Normalize:
         dim: Literal["x", "y"] = "x",
         filepath: str | Path | None = None,
     ) -> Normalize:
-        data = getattr(dataset, dim)
-        mask = getattr(dataset, f"{dim}_mask", None)
+        from .dataset import XarraySubset # import here to avoid circular import
 
-        if data.ndim != 4:
-            raise ValueError(f"Expected (N,C,H,W), got {tuple(data.shape)}")
+        # ----------------------------------------------------------
+        # Tensor metadata without materializing the training subset
+        # ----------------------------------------------------------
 
-        # Use tensor-channel metadata
-        metadata = (
-            dataset.tensor_input_channels if dim == "x" else dataset.target_channels
+        source = (
+            dataset.dataset
+            if isinstance(dataset, XarraySubset)
+            else dataset
         )
 
-        if len(metadata) != data.shape[1]:
-            raise ValueError("Channel metadata does not match data shape")
+        source_data = getattr(source, dim)
 
-        excluded_by_metadata = tuple(i for i, c in enumerate(metadata) if not c.normalize)
+        if source_data.ndim != 4:
+            raise ValueError(
+                f"Expected (N,C,H,W), got {tuple(source_data.shape)}"
+            )
+
+        n_channels = source_data.shape[1]
+
+        metadata = (
+            dataset.tensor_input_channels
+            if dim == "x"
+            else dataset.target_channels
+        )
+
+        if len(metadata) != n_channels:
+            raise ValueError(
+                "Channel metadata does not match data shape"
+            )
+
+        excluded_by_metadata = tuple(
+            i
+            for i, c in enumerate(metadata)
+            if not c.normalize
+        )
 
         if self.exclude_channels and excluded_by_metadata:
-            old_excluded = self._resolve_channels(data.shape[1])[1]
+            old_excluded = self._resolve_channels(n_channels)[1]
 
             if old_excluded != excluded_by_metadata:
-                raise ValueError("Explicit channel exclusions conflict with channel metadata")
+                raise ValueError(
+                    "Explicit channel exclusions conflict "
+                    "with channel metadata"
+                )
+
         elif not self.exclude_channels:
             self.exclude_channels = excluded_by_metadata
 
-        self._set_channel_configuration(data.shape[1])
+        self._set_channel_configuration(n_channels)
 
-        included = self._select_included_channels(data)
+        included_shape = (
+            1,
+            len(self.included_channels),
+            *source_data.shape[2:],
+        )
 
-        included_mask = self._select_included_channels(mask) if mask is not None else None
-        valid_mask = self._prepare_mask(included, included_mask)
+        # ----------------------------------------------------------
+        # Materialize data only if fitted statistics are required
+        # ----------------------------------------------------------
 
-        fitted_stats: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        requires_fit = any(
+            isinstance(spec, str) and not self._is_sample(spec)
+            for spec in (self.mean_spec, self.std_spec)
+        )
 
-        for name, spec in (("mean", self.mean_spec), ("std", self.std_spec)):
+        included = None
+        valid_mask = None
+
+        if requires_fit:
+            data = getattr(dataset, dim)
+            mask = getattr(dataset, f"{dim}_mask", None)
+
+            included = self._select_included_channels(data)
+
+            included_mask = (
+                self._select_included_channels(mask)
+                if mask is not None
+                else None
+            )
+
+            valid_mask = self._prepare_mask(
+                included,
+                included_mask,
+            )
+
+        # ----------------------------------------------------------
+        # Resolve normalization statistics
+        # ----------------------------------------------------------
+
+        fitted_stats: dict[
+            str, tuple[torch.Tensor, torch.Tensor]
+        ] = {}
+
+        for name, spec in (
+            ("mean", self.mean_spec),
+            ("std", self.std_spec),
+        ):
             if self._is_sample(spec):
                 value = None
 
             elif isinstance(spec, str):
+                assert included is not None
+                assert valid_mask is not None
+
                 if spec not in fitted_stats:
                     fitted_stats[spec] = self._masked_mean_std(
                         data=included,
@@ -364,13 +432,20 @@ class Normalize:
                         reduce_dims=self._reduce_dims(spec),
                         eps=self.eps,
                     )
-                value = fitted_stats[spec][0 if name == "mean" else 1]
+
+                value = fitted_stats[spec][
+                    0 if name == "mean" else 1
+                ]
 
             else:
-                value = torch.as_tensor(spec, dtype=data.dtype)
+                value = torch.as_tensor(
+                    spec,
+                    dtype=source_data.dtype,
+                )
 
                 if value.ndim == 1:
                     value = value.reshape(1, -1, 1, 1)
+
                 elif value.ndim == 3:
                     value = value.unsqueeze(0)
 
@@ -380,7 +455,7 @@ class Normalize:
                 self._validate_statistic(
                     name,
                     value,
-                    (1, *included.shape[1:]),
+                    included_shape,
                 )
 
             setattr(self, name, value)
@@ -389,7 +464,6 @@ class Normalize:
             self.save(filepath)
 
         return self
-
 
     def _resolve_mean_or_std(
         self,
