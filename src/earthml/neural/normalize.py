@@ -14,7 +14,9 @@ if TYPE_CHECKING:
     from ..base.settings import Settings
     from .dataset import XarrayDataset, XarraySubset
 
+
 logger = get_logger(__name__)
+
 
 class Normalize:
     """Independently configure mean and standard deviation.
@@ -275,6 +277,9 @@ class Normalize:
 
         assert self.included_channels is not None
 
+        if not self.excluded_channels:
+            return tensor
+
         indices = torch.as_tensor(
             self.included_channels,
             device=tensor.device,
@@ -294,6 +299,9 @@ class Normalize:
 
         assert self.included_channels is not None
 
+        if not self.excluded_channels:
+            return transformed
+
         indices = torch.as_tensor(
             self.included_channels,
             device=original.device,
@@ -312,151 +320,161 @@ class Normalize:
         return result
 
 
+    def _configure_dataset_channels(
+        self,
+        dataset: XarrayDataset | XarraySubset,
+        dim: Literal["x", "y"],
+    ) -> tuple[int, ...]:
+        if dim not in ("x", "y"):
+            raise ValueError(f"Unsupported dimension: {dim!r}")
+
+        shape = dataset.x_shape if dim == "x" else dataset.y_shape
+        if len(shape) != 4:
+            raise ValueError(f"Expected (N,C,H,W), got {shape}")
+
+        metadata = (
+            dataset.tensor_input_channels if dim == "x" else dataset.target_channels
+        )
+        if len(metadata) != shape[1]:
+            raise ValueError("Channel metadata does not match data shape")
+
+        excluded = tuple(i for i, c in enumerate(metadata) if not c.normalize)
+        if self.exclude_channels and excluded:
+            if self._resolve_channels(shape[1])[1] != excluded:
+                raise ValueError("Explicit channel exclusions conflict with channel metadata")
+        elif not self.exclude_channels:
+            self.exclude_channels = excluded
+
+        self._set_channel_configuration(shape[1])
+        assert self.included_channels is not None
+
+        return (1, len(self.included_channels), *shape[2:])
+
+    @staticmethod
+    def _batch_size(
+        shape: tuple[int, ...],
+        batch_size: int,
+    ) -> int:
+        """Bound the float64 working array to approximately 32 MiB per batch."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+
+        elements = shape[1] * shape[2] * shape[3]
+        return min(batch_size, max(1, (32 * 1024**2) // (8 * elements)))
+
+    def _stream_statistics(
+        self,
+        dataset: XarrayDataset | XarraySubset,
+        *,
+        dim: Literal["x", "y"],
+        specs: Sequence[str],
+        batch_size: int,
+        indices: Sequence[int] | None = None,
+    ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+        """Merge masked batch moments using the parallel variance algorithm."""
+        assert self.included_channels is not None
+
+        if not specs:
+            return {}
+
+        shape = dataset.x_shape if dim == "x" else dataset.y_shape
+        batch_size = self._batch_size(
+            (1, len(self.included_channels), *shape[2:]),
+            batch_size,
+        )
+        indices = range(len(dataset)) if indices is None else indices
+        if not len(indices):
+            raise ValueError("Cannot fit statistics on an empty selection")
+
+        retrieve = (
+            dataset.get_raw_input_batch if dim == "x" else dataset.get_raw_target_batch
+        )
+        moments: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+        for start in range(0, len(indices), batch_size):
+            data, mask = retrieve(
+                indices[start:start + batch_size],
+                channels=self.included_channels,
+            )
+            valid = self._prepare_mask(data, mask)
+            data = data.to(dtype=torch.float64)
+            safe = data.masked_fill(~valid, 0.0)
+
+            for spec in specs:
+                dims = self._reduce_dims(spec)
+                count = valid.sum(dim=dims, keepdim=True).to(torch.float64)
+                mean = safe.sum(dim=dims, keepdim=True) / count.clamp_min(1)
+                centered = (data - mean).masked_fill_(~valid, 0.0)
+                m2 = centered.square_().sum(dim=dims, keepdim=True)
+                del centered
+
+                if spec in moments:
+                    old_count, old_mean, old_m2 = moments[spec]
+                    total = old_count + count
+                    delta = mean - old_mean
+                    mean = old_mean + delta * (count / total.clamp_min(1))
+                    m2 = old_m2 + m2 + delta.square() * (
+                        old_count * count / total.clamp_min(1)
+                    )
+                    count = total
+
+                moments[spec] = count, mean, m2
+
+            del data, mask, valid, safe
+
+        fitted = {}
+        for spec, (count, mean, m2) in moments.items():
+            if torch.any(count == 0):
+                empty_groups = torch.nonzero(count == 0, as_tuple=False)
+                raise ValueError(
+                    "Cannot calculate normalization statistics because "
+                    f"some groups contain no valid values: {empty_groups.tolist()}"
+                )
+
+            std = (m2 / count).clamp_min(0).sqrt().clamp_min(self.eps)
+            fitted[spec] = (
+                mean.to(dtype=dataset.dtype).detach().cpu(),
+                std.to(dtype=dataset.dtype).detach().cpu(),
+            )
+
+        return fitted
+
     def fit(
         self,
         dataset: XarrayDataset | XarraySubset,
         *,
         dim: Literal["x", "y"] = "x",
         filepath: str | Path | None = None,
+        batch_size: int = 32,
     ) -> Normalize:
-        from .dataset import XarraySubset # import here to avoid circular import
+        included_shape = self._configure_dataset_channels(dataset, dim)
+        specs = tuple(dict.fromkeys(
+            spec for spec in (self.mean_spec, self.std_spec)
+            if isinstance(spec, str) and not self._is_sample(spec)
+        ))
 
-        # ----------------------------------------------------------
-        # Tensor metadata without materializing the training subset
-        # ----------------------------------------------------------
-
-        source = (
-            dataset.dataset
-            if isinstance(dataset, XarraySubset)
-            else dataset
+        fitted_stats = self._stream_statistics(
+            dataset,
+            dim=dim,
+            specs=specs,
+            batch_size=batch_size,
         )
 
-        source_data = getattr(source, dim)
-
-        if source_data.ndim != 4:
-            raise ValueError(
-                f"Expected (N,C,H,W), got {tuple(source_data.shape)}"
-            )
-
-        n_channels = source_data.shape[1]
-
-        metadata = (
-            dataset.tensor_input_channels
-            if dim == "x"
-            else dataset.target_channels
-        )
-
-        if len(metadata) != n_channels:
-            raise ValueError(
-                "Channel metadata does not match data shape"
-            )
-
-        excluded_by_metadata = tuple(
-            i
-            for i, c in enumerate(metadata)
-            if not c.normalize
-        )
-
-        if self.exclude_channels and excluded_by_metadata:
-            old_excluded = self._resolve_channels(n_channels)[1]
-
-            if old_excluded != excluded_by_metadata:
-                raise ValueError(
-                    "Explicit channel exclusions conflict "
-                    "with channel metadata"
-                )
-
-        elif not self.exclude_channels:
-            self.exclude_channels = excluded_by_metadata
-
-        self._set_channel_configuration(n_channels)
-
-        included_shape = (
-            1,
-            len(self.included_channels),
-            *source_data.shape[2:],
-        )
-
-        # ----------------------------------------------------------
-        # Materialize data only if fitted statistics are required
-        # ----------------------------------------------------------
-
-        requires_fit = any(
-            isinstance(spec, str) and not self._is_sample(spec)
-            for spec in (self.mean_spec, self.std_spec)
-        )
-
-        included = None
-        valid_mask = None
-
-        if requires_fit:
-            data = getattr(dataset, dim)
-            mask = getattr(dataset, f"{dim}_mask", None)
-
-            included = self._select_included_channels(data)
-
-            included_mask = (
-                self._select_included_channels(mask)
-                if mask is not None
-                else None
-            )
-
-            valid_mask = self._prepare_mask(
-                included,
-                included_mask,
-            )
-
-        # ----------------------------------------------------------
-        # Resolve normalization statistics
-        # ----------------------------------------------------------
-
-        fitted_stats: dict[
-            str, tuple[torch.Tensor, torch.Tensor]
-        ] = {}
-
-        for name, spec in (
-            ("mean", self.mean_spec),
-            ("std", self.std_spec),
-        ):
+        for name, spec in (("mean", self.mean_spec), ("std", self.std_spec)):
             if self._is_sample(spec):
                 value = None
-
             elif isinstance(spec, str):
-                assert included is not None
-                assert valid_mask is not None
-
-                if spec not in fitted_stats:
-                    fitted_stats[spec] = self._masked_mean_std(
-                        data=included,
-                        mask=valid_mask,
-                        reduce_dims=self._reduce_dims(spec),
-                        eps=self.eps,
-                    )
-
-                value = fitted_stats[spec][
-                    0 if name == "mean" else 1
-                ]
-
+                value = fitted_stats[spec][0 if name == "mean" else 1]
             else:
-                value = torch.as_tensor(
-                    spec,
-                    dtype=source_data.dtype,
-                )
-
+                value = torch.as_tensor(spec, dtype=dataset.dtype)
                 if value.ndim == 1:
                     value = value.reshape(1, -1, 1, 1)
-
                 elif value.ndim == 3:
                     value = value.unsqueeze(0)
 
             if value is not None:
                 value = value.detach().cpu()
-
-                self._validate_statistic(
-                    name,
-                    value,
-                    included_shape,
-                )
+                self._validate_statistic(name, value, included_shape)
 
             setattr(self, name, value)
 
@@ -633,81 +651,51 @@ class MonthlyNormalize(Normalize):
 
     def fit(
         self,
-        dataset,
+        dataset: XarrayDataset | XarraySubset,
         *,
-        dim: str = "x",
+        dim: Literal["x", "y"] = "x",
         filepath: str | Path | None = None,
+        batch_size: int = 32,
     ) -> MonthlyNormalize:
-        data = getattr(dataset, dim)
-        mask = getattr(dataset, f"{dim}_mask", None)
-
-        if data.ndim != 4:
-            raise ValueError(
-                "Expected dataset data shape (N,C,H,W), "
-                f"got {tuple(data.shape)}"
+        shape = self._configure_dataset_channels(dataset, dim)
+        if any(
+            not isinstance(spec, str) or self._is_sample(spec)
+            for spec in (self.mean_spec, self.std_spec)
+        ):
+            raise NotImplementedError(
+                "Monthly normalization requires global, channel or gridpoint statistics"
             )
 
-        self._set_channel_configuration(data.shape[1])
-
-        data_for_fit = self._select_included_channels(data)
-
-        if mask is not None:
-            mask_for_fit = self._select_included_channels(mask)
-        else:
-            mask_for_fit = None
-
-        months = torch.as_tensor(
-            dataset.months,
-            device=data.device,
-            dtype=torch.long,
-        )
-
-        if months.ndim != 1:
-            raise ValueError(
-                f"Expected months shape (N,), got {tuple(months.shape)}"
-            )
-
-        if months.shape[0] != data.shape[0]:
-            raise ValueError(
-                f"Month count {months.shape[0]} does not match "
-                f"sample count {data.shape[0]}"
-            )
-
+        specs = tuple(dict.fromkeys((self.mean_spec, self.std_spec)))
+        months = torch.as_tensor(dataset.months, dtype=torch.long)
+        if months.shape != (len(dataset),):
+            raise ValueError("Month count does not match sample count")
         if torch.any((months < 1) | (months > 12)):
             raise ValueError("Month values must be between 1 and 12")
 
-        valid_mask = self._prepare_mask(
-            data_for_fit,
-            mask_for_fit,
-        )
-
-        means: list[torch.Tensor] = []
-        stds: list[torch.Tensor] = []
-
-        reduce_dims = self._reduce_dims()
-
+        means = []
+        stds = []
         for month in range(1, 13):
-            selection = months == month
+            indices = torch.nonzero(months == month, as_tuple=True)[0].tolist()
+            if not indices:
+                raise ValueError(f"No samples available for month {month}")
 
-            if not torch.any(selection):
-                raise ValueError(
-                    f"No samples available for month {month}"
-                )
-
-            mean, std = self._masked_mean_std(
-                data_for_fit[selection],
-                valid_mask[selection],
-                reduce_dims=reduce_dims,
-                eps=self.eps,
+            stats = self._stream_statistics(
+                dataset,
+                dim=dim,
+                specs=specs,
+                batch_size=batch_size,
+                indices=indices,
             )
-
-            # Remove the singleton sample/month axis.
+            mean = stats[self.mean_spec][0]
+            std = stats[self.std_spec][1]
+            self._validate_statistic("mean", mean, shape)
+            self._validate_statistic("std", std, shape)
             means.append(mean.squeeze(0))
             stds.append(std.squeeze(0))
 
-        self.mean = torch.stack(means).detach().cpu()
-        self.std = torch.stack(stds).detach().cpu()
-
+        self.mean = torch.stack(means)
+        self.std = torch.stack(stds)
         if filepath is not None:
             self.save(filepath)
 
@@ -839,157 +827,96 @@ def resolve_target_sample_kwargs(
     normalize_target: Normalize,
     idx: int | None = None,
     *,
+    indices: Sequence[int] | None = None,
+    batch_size: int = 32,
     sample_target_mean: Literal["input", "target"] | None = None,
     sample_target_std: Literal["input", "target"] | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Resolve target normalization statistics for one or all samples."""
+    """Resolve target statistics for a sample, selected batch or all samples.
 
+    Only the required physical channels are retrieved. All-sample requests
+    accumulate small (N,C,1,1) statistics rather than dense spatial tensors.
+    """
     if not normalize_target.uses_sample_stats:
         return {}
 
-    mean_source = (
-        dataset.sample_target_mean
-        if sample_target_mean is None
-        else sample_target_mean
-    )
+    if idx is not None and indices is not None:
+        raise ValueError("Provide either idx or indices, not both")
 
-    std_source = (
-        dataset.sample_target_std
-        if sample_target_std is None
-        else sample_target_std
-    )
+    mean_source = dataset.sample_target_mean if sample_target_mean is None else sample_target_mean
+    std_source = dataset.sample_target_std if sample_target_std is None else sample_target_std
 
-    use_sample_mean = normalize_target.mean_spec == "sample"
-    use_sample_std = normalize_target.std_spec == "sample"
+    sources = {}
+    if normalize_target.mean_spec == "sample":
+        sources["mean"] = mean_source
+    if normalize_target.std_spec == "sample":
+        sources["std"] = std_source
 
-    input_mean = input_std = None
-    target_mean = target_std = None
+    if any(source not in ("input", "target") for source in sources.values()):
+        raise ValueError("Sample statistic source must be input or target")
 
-    # ------------------------------------------------------
-    # Input-derived sample statistics
-    # ------------------------------------------------------
+    target_channels = normalize_target.included_channels
+    if target_channels is None:
+        raise ValueError("Target normalizer has no channel configuration")
 
-    if normalize_input is None:
-        raise ValueError("Input normalizer is required for input-derived target sample statistics")
+    if idx is not None:
+        selection = (idx,)
+    else:
+        selection = range(len(dataset)) if indices is None else tuple(indices)
+    if not len(selection):
+        raise ValueError("Cannot calculate statistics for an empty selection")
 
-    if (
-        (use_sample_mean and mean_source == "input")
-        or (use_sample_std and std_source == "input")
-    ):
-        x = dataset.x if idx is None else dataset.x[idx]
+    result: dict[str, torch.Tensor] = {}
 
-        mx = (
-            dataset.x_mask
-            if idx is None
-            else dataset.x_mask[idx]
-        )
+    # ----------------------------------------------------------
+    # Input- and target-derived statistics
+    # ----------------------------------------------------------
 
-        input_mean, input_std = (
-            normalize_input.resolve_sample_mean_or_std(
-                tensor=x,
-                mask=mx,
+    for source in dict.fromkeys(sources.values()):
+        if source == "input":
+            if normalize_input is None or normalize_input.included_channels is None:
+                raise ValueError("Fitted input normalizer is required for input-derived statistics")
+
+            central = dataset.target_to_input_channel_indices()
+            if len(central) != len(dataset.target_channels):
+                raise ValueError("Target/input sample-statistics channel mapping mismatch")
+
+            channels = tuple(central[channel] for channel in target_channels)
+            if any(channel not in normalize_input.included_channels for channel in channels):
+                raise ValueError("Central forecast channel is excluded from input normalization")
+
+            retrieve = dataset.get_raw_input_batch
+            shape = dataset.x_shape
+            eps = normalize_input.eps
+        else:
+            channels = target_channels
+            retrieve = dataset.get_raw_target_batch
+            shape = dataset.y_shape
+            eps = normalize_target.eps
+
+        size = Normalize._batch_size((1, len(channels), *shape[2:]), batch_size)
+        names = tuple(name for name, value in sources.items() if value == source)
+        batches: dict[str, list[torch.Tensor]] = {name: [] for name in names}
+
+        for start in range(0, len(selection), size):
+            data, mask = retrieve(selection[start:start + size], channels=channels)
+            valid = Normalize._prepare_mask(data, mask)
+            mean, std = Normalize._masked_mean_std(
+                data,
+                valid,
+                reduce_dims=(2, 3),
+                eps=eps,
             )
-        )
+            if "mean" in batches:
+                batches["mean"].append(mean)
+            if "std" in batches:
+                batches["std"].append(std)
 
-        central_indices = dataset.target_to_input_channel_indices()
+        for name, values in batches.items():
+            value = torch.cat(values, dim=0)
+            result[name] = value[0] if idx is not None else value
 
-        included = normalize_input.included_channels
-
-        if included is None:
-            raise ValueError(
-                "Input normalizer has no channel configuration"
-            )
-
-        positions = {
-            channel: position
-            for position, channel in enumerate(included)
-        }
-
-        try:
-            selected = [
-                positions[index]
-                for index in central_indices
-            ]
-
-        except KeyError as exc:
-            raise ValueError(
-                "Central forecast channel is excluded "
-                "from input normalization"
-            ) from exc
-
-        target_included = normalize_target.included_channels
-
-        if (
-            target_included is None
-            or len(selected) != len(target_included)
-        ):
-            raise ValueError(
-                "Target/input sample-statistics "
-                "channel mapping mismatch"
-            )
-
-        channel_dim = 1 if x.ndim == 4 else 0
-
-        indices = torch.as_tensor(
-            selected,
-            dtype=torch.long,
-            device=input_mean.device,
-        )
-
-        input_mean = input_mean.index_select(
-            channel_dim,
-            indices,
-        )
-
-        input_std = input_std.index_select(
-            channel_dim,
-            indices,
-        )
-
-    # ------------------------------------------------------
-    # Target-derived sample statistics
-    # ------------------------------------------------------
-
-    if (
-        (use_sample_mean and mean_source == "target")
-        or (use_sample_std and std_source == "target")
-    ):
-        y = dataset.y if idx is None else dataset.y[idx]
-
-        my = (
-            dataset.y_mask
-            if idx is None
-            else dataset.y_mask[idx]
-        )
-
-        target_mean, target_std = (
-            normalize_target.resolve_sample_mean_or_std(
-                tensor=y,
-                mask=my,
-            )
-        )
-
-    # ------------------------------------------------------
-    # Construct normalization kwargs
-    # ------------------------------------------------------
-
-    target_sample_kwargs = {}
-
-    if use_sample_mean:
-        target_sample_kwargs["mean"] = (
-            input_mean
-            if mean_source == "input"
-            else target_mean
-        )
-
-    if use_sample_std:
-        target_sample_kwargs["std"] = (
-            input_std
-            if std_source == "input"
-            else target_std
-        )
-
-    return target_sample_kwargs
+    return result
 
 
 def load_or_fit_normalizers(
