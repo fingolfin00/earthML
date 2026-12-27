@@ -111,6 +111,8 @@ class Settings:
     loss_name: str = "MSELoss"
     loss_kwargs: dict = field(default_factory=dict)
 
+    group_batches_by_month: bool = False
+
     init_learning_rate: float = 3e-4
     weight_decay: float = 1e-4
     batch_size: int = 32

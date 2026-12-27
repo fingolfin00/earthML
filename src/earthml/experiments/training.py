@@ -318,7 +318,7 @@ def _core_train(
                 pin_memory=None, # True if CUDA available
                 persistent_workers=None, # True if num_workers > 0
                 drop_last_train=False,
-                group_batches_by_month=False,
+                group_batches_by_month=s.group_batches_by_month,
                 # group_batches_by_month=(s.normalization == "monthly"),
                 train_subsamples=s.train_subsamples,
                 val_subsamples=s.val_subsamples,
