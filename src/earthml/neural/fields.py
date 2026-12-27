@@ -36,6 +36,56 @@ from .preprocessing import (
 # Build and save normalized ds
 # ==========================================================
 
+def _collect_raw_fields(
+    dataset: XarrayDataset,
+    *,
+    dim: Literal["x", "y"],
+    channels: Sequence[int] | None = None,
+    mask_only: bool = False,
+    batch_size: int = 8,
+) -> torch.Tensor:
+    """Collect raw values or masks without materializing unused channels"""
+
+    if dim == "x":
+        shape = dataset.x_shape
+        retrieve = dataset.get_raw_input_batch
+
+    elif dim == "y":
+        shape = dataset.y_shape
+        retrieve = dataset.get_raw_target_batch
+
+    else:
+        raise ValueError(f"Unsupported field dimension: {dim!r}")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    n_channels = (
+        shape[1]
+        if channels is None
+        else len(channels)
+    )
+
+    result = torch.empty(
+        (shape[0], n_channels, *shape[2:]),
+        dtype=torch.bool if mask_only else dataset.dtype,
+    )
+
+    for start in range(0, len(dataset), batch_size):
+        stop = min(start + batch_size, len(dataset))
+
+        values, mask = retrieve(
+            range(start, stop),
+            channels=channels,
+        )
+
+        result[start:stop] = mask if mask_only else values
+
+        del values, mask
+
+    return result
+
+
 def build_normalized_dataset(
     dataset: XarrayDataset,
     inputs: torch.Tensor,
@@ -122,8 +172,17 @@ def build_normalized_dataset(
     # Validity masks
     # ------------------------------------------------------
 
-    input_mask = dataset.x_mask.detach().cpu().bool()
-    target_mask = dataset.y_mask.detach().cpu().bool()
+    input_mask = _collect_raw_fields(
+        dataset,
+        dim="x",
+        mask_only=True,
+    )
+
+    target_mask = _collect_raw_fields(
+        dataset,
+        dim="y",
+        mask_only=True,
+    )
 
     if dataset.pass_mask_as_input_extra_channel:
         n_extra_channels = (
@@ -355,21 +414,27 @@ def get_normalized_baseline(
     climatological=True:
         Forecast after conventional climatological bias correction.
     """
-    raw_target = dataset.y.detach().float().cpu()
-    n_samples, n_channels, height, width = raw_target.shape
+    target_shape = dataset.y_shape
+    n_samples, n_channels, height, width = target_shape
 
     # Forecast values in the same raw representation as the input data
     def forecast_tensor() -> torch.Tensor:
-        indices = list(dataset.target_to_input_channel_indices())
-        result = dataset.x.detach().float().cpu()[:, indices]
-        if result.shape != raw_target.shape:
+        indices = dataset.target_to_input_channel_indices()
+
+        result = _collect_raw_fields(
+            dataset,
+            dim="x",
+            channels=indices,
+        )
+
+        if result.shape != target_shape:
             raise ValueError(
                 "Cannot align central forecast channels with target: "
-                f"{tuple(result.shape)} != {tuple(raw_target.shape)}"
+                f"{tuple(result.shape)} != {target_shape}"
             )
+
         return result
 
-    # C_F - C_A, aligned with precisely the same time/member/channel layout as dataset.y
     # For deterministic anomaly-residual mode, the target uses the ensemble-mean forecast anomaly
     def climatology_difference() -> torch.Tensor:
         if fc_clim is None or an_clim is None:
@@ -527,18 +592,18 @@ def get_normalized_zero_correction_baseline(
     bias correction but no learned correction.
     """
 
-    raw_target = dataset.y.detach().float().cpu()
+    target_shape = dataset.y_shape
 
     if s.target_mode in {
         "analysis",
         "anomaly",
     }:
-        indices = list(
-            dataset.target_to_input_channel_indices()
-        )
+        indices = dataset.target_to_input_channel_indices()
 
-        baseline_raw = (
-            dataset.x.detach().float().cpu()[:, indices]
+        baseline_raw = _collect_raw_fields(
+            dataset,
+            dim="x",
+            channels=indices,
         )
 
     elif s.target_mode in {
@@ -547,18 +612,21 @@ def get_normalized_zero_correction_baseline(
         "anomaly_residual",
         "anomaly_residual_realization",
     }:
-        baseline_raw = torch.zeros_like(raw_target)
+        baseline_raw = torch.zeros(
+            target_shape,
+            dtype=dataset.dtype,
+        )
 
     else:
         raise ValueError(
             f"Unsupported target_mode={s.target_mode!r}"
         )
 
-    if baseline_raw.shape != raw_target.shape:
+    if baseline_raw.shape != target_shape:
         raise ValueError(
             "Zero-correction baseline/target shape mismatch: "
             f"{tuple(baseline_raw.shape)} != "
-            f"{tuple(raw_target.shape)}"
+            f"{target_shape}"
         )
 
     baseline_norm = normalize_target(
@@ -1156,10 +1224,10 @@ def convert_to_tensor(
 
     tensor = torch.from_numpy(values)
 
-    if tensor.shape != dataset.y.shape:
+    if tensor.shape != dataset.y_shape:
         raise ValueError(
             f"Reconstructed prediction shape mismatch: "
-            f"{tensor.shape} != {dataset.y.shape}"
+            f"{tensor.shape} != {dataset.y_shape}"
         )
 
     return tensor
