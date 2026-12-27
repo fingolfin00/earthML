@@ -21,25 +21,47 @@ class MaskedMSELoss(nn.Module):
     """
     MSE loss that respects a boolean mask. Returns sum(sq_err) / (number_of_valid_elements).
     """
-    def __init__(self, eps: float = 1e-12):
+    def __init__(
+        self,
+        eps: float = 1e-12,
+    ) -> None:
         super().__init__()
+
         self.eps = float(eps)
 
-    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: torch.Tensor | None = None):
+    def forward(
+        self,
+        y_pred: torch.Tensor,
+        y_true: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
             raise ValueError(f"y_pred ({y_pred.shape}) and y_true ({y_true.shape}) must have the same shape")
 
         # Broadcast mask to y_true shape; ensure boolean on same device
         mask_b = expand_mask_to(y_true, mask).to(device=y_true.device, dtype=torch.bool)
 
-        sq_err = (y_pred - y_true) ** 2
-        sq_err = sq_err * mask_b.to(dtype=sq_err.dtype, device=sq_err.device)  # zero invalid
+        pred = y_pred.float().masked_fill(
+            ~mask_b,
+            0.0,
+        )
+        target = y_true.float().masked_fill(
+            ~mask_b,
+            0.0,
+        )
+        sq_err = (pred - target).square()
+
+        # Zero invalid
+        sq_err = sq_err * mask_b.to(dtype=sq_err.dtype, device=sq_err.device)
 
         # valid_count as float on same device/dtype as sq_err to avoid dtype/device surprises
         valid_count = mask_b.to(dtype=sq_err.dtype, device=sq_err.device).sum()
-        if valid_count.item() == 0: # sync to CPU to check if zero
+        # Sync to CPU to check if zero
+        if valid_count.item() == 0:
             raise ValueError("No valid pixels in mask")
+
         valid_count = valid_count.clamp_min(self.eps)
+
         return sq_err.sum() / valid_count
 
 # ==========================================================
@@ -51,14 +73,27 @@ class GeoMSELoss(nn.Module):
     Spatially weighted MSE loss that ignores boolean mask.
     latitudes: 1D tensor length H (degrees)
     """
-    def __init__(self, latitudes: torch.Tensor, eps: float = 1e-12):
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+        eps: float = 1e-12,
+    ) -> None:
         super().__init__()
-        weights = torch.cos(torch.deg2rad(latitudes))
-        self.register_buffer("weights", weights)  # 1D tensor length H
+
+        weights = torch.cos(
+            torch.deg2rad(latitudes.float())
+        ).clamp_min(0.0)
+        self.register_buffer("weights", weights) # 1D tensor length H
+
         logger.debug("GeoMSELoss eps=%s", eps)
+
         self.eps = float(eps)
 
-    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor):
+    def forward(
+        self,
+        y_pred: torch.Tensor,
+        y_true: torch.Tensor,
+    ) -> torch.Tensor:
         """
         y_pred / y_true: (N,C,H,W)
         mask: ignored, kept to respect signature of custom losses
@@ -66,22 +101,29 @@ class GeoMSELoss(nn.Module):
         if y_pred.shape != y_true.shape:
             raise ValueError("y_pred and y_true must have the same shape")
 
-        sq_err = (y_pred - y_true) ** 2
+        sq_err = (
+            y_pred.float()
+            - y_true.float()
+        ).square()
 
-        # build latitude weight shape and broadcast
+        # Build latitude weight shape and broadcast
         lat = self.weights.to(dtype=y_true.dtype, device=y_true.device)
-        # assume 4D (N,C,H,W)
+
+        # Assume 4D (N,C,H,W)
         H = y_true.shape[2]
         if lat.numel() != H:
             raise ValueError(f"latitudes length {lat.numel()} != H {H}")
         w = lat.view(1, 1, H, 1).expand_as(y_true).to(dtype=sq_err.dtype)
 
-        # compute weighted mean over all pixels
+        # Compute weighted mean over all pixels
         numerator = (sq_err * w).sum()
+
         denom = w.sum()
         if denom.item() == 0:
             raise ValueError("GeoMSELoss: zero valid weighted elements")
+
         denom = denom.clamp_min(self.eps)
+
         return numerator / denom
 
 # ==========================================================
@@ -98,12 +140,12 @@ class GeoMaskedMSELoss(nn.Module):
         latitudes: torch.Tensor,
         eps: float = 1e-12,
         persistent: bool = True,
-    ):
+    ) -> None:
         super().__init__()
 
         weights = torch.cos(
-            torch.deg2rad(latitudes)
-        )
+            torch.deg2rad(latitudes.float())
+        ).clamp_min(0.0)
 
         self.register_buffer(
             "weights",
@@ -113,7 +155,12 @@ class GeoMaskedMSELoss(nn.Module):
 
         self.eps = float(eps)
 
-    def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor, mask: torch.Tensor | None = None):
+    def forward(
+        self,
+        y_pred: torch.Tensor,
+        y_true: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """
         y_pred / y_true: (N,C,H,W)
         mask: broadcastable to y_true (True=valid)
@@ -121,21 +168,34 @@ class GeoMaskedMSELoss(nn.Module):
         if y_pred.shape != y_true.shape:
             raise ValueError("y_pred and y_true must have the same shape")
 
-        mask_b = expand_mask_to(y_true, mask).to(device=y_true.device, dtype=torch.bool)  # boolean same shape as y_true
-        sq_err = (y_pred - y_true) ** 2
-        # sq_err = sq_err * mask_b.to(dtype=sq_err.dtype, device=sq_err.device)  # redundant
+        # Boolean same shape as y_true
+        mask_b = expand_mask_to(y_true, mask).to(device=y_true.device, dtype=torch.bool)
 
-        # build latitude weight shape and broadcast
+        pred = y_pred.float().masked_fill(
+            ~mask_b,
+            0.0,
+        )
+        target = y_true.float().masked_fill(
+            ~mask_b,
+            0.0,
+        )
+        sq_err = (pred - target).square()
+
+        # Build latitude weight shape and broadcast
         lat = self.weights.to(dtype=y_true.dtype, device=y_true.device)
-        # assume 4D (N,C,H,W)
+
+        # Assume 4D (N,C,H,W)
         H = y_true.shape[2]
         if lat.numel() != H:
             raise ValueError(f"latitudes length {lat.numel()} != H {H}")
+
         w = lat.view(1, 1, H, 1).expand_as(y_true).to(dtype=sq_err.dtype)
 
-        # zero-out weights at masked positions, then compute weighted mean over valid pixels
+        # Zero-out weights at masked positions, then compute weighted mean over valid pixels
         w_masked = w * mask_b.to(dtype=w.dtype, device=w.device)
+
         numerator = (sq_err * w_masked).sum()
+
         denom = w_masked.sum()
         if denom.item() == 0:
             raise ValueError("GeoMaskedMSELoss: mask has zero valid (weighted) elements")
@@ -249,11 +309,19 @@ class GaussianNLLFromLogits(nn.Module):
       - if pred is tensor with 2*C channels, split into mu and raw_var -> var = softplus(raw_var)+eps
     Masking: compute elementwise NLL, zero invalid positions, then average over valid pixels.
     """
-    def __init__(self, eps: float = 1e-6):
+    def __init__(
+        self,
+        eps: float = 1e-6,
+    ) -> None:
         super().__init__()
         self.eps = float(eps)
 
-    def forward(self, pred, target: torch.Tensor, mask: torch.Tensor | None = None):
+    def forward(
+        self,
+        pred: torch.Tensor,
+        target: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if isinstance(pred, (tuple, list)):
             mu, var = pred
         else:
@@ -340,8 +408,11 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         if any(kernel_size < 1 for kernel_size in pool_kernel_sizes):
             raise ValueError("All pool kernel sizes must be positive")
 
-        if pool_stride is not None and pool_stride < 1:
-            raise ValueError("pool_stride must be positive or None")
+        if (
+            pool_stride is not None
+            and pool_stride > min(pool_kernel_sizes)
+        ):
+            raise ValueError("pool_stride cannot exceed the smallest pooling kernel size")
 
         for name, value in (
             ("lambda_multiscale", lambda_multiscale),
@@ -355,8 +426,11 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
                 1.0 for _ in pool_kernel_sizes
             )
 
-        if len(scale_weights) != len(pool_kernel_sizes):
-            raise ValueError("scale_weights and pool_kernel_sizes must have the same length")
+        if any(
+            not math.isfinite(weight) or weight < 0.0
+            for weight in scale_weights
+        ):
+            raise ValueError("scale_weights must be finite and non-negative")
 
         if any(weight < 0 for weight in scale_weights):
             raise ValueError("scale_weights must be non-negative")
@@ -412,98 +486,6 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             return kernel_size
 
         return self.pool_stride
-
-    def _masked_pool(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        *,
-        kernel_size: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Compute mask-aware spatial mean pooling.
-
-        Returns:
-            pooled_x:
-                Mean value over valid cells in each window.
-
-            pooled_valid_fraction:
-                Fraction of valid cells in each window.
-        """
-        mask_f = mask.to(
-            device=x.device,
-            dtype=x.dtype,
-        )
-
-        stride = self._stride_for_scale(kernel_size)
-
-        pooled_sum = F.avg_pool2d(
-            x * mask_f,
-            kernel_size=kernel_size,
-            stride=stride,
-            ceil_mode=True,
-            count_include_pad=False,
-        )
-
-        pooled_valid_fraction = F.avg_pool2d(
-            mask_f,
-            kernel_size=kernel_size,
-            stride=stride,
-            ceil_mode=True,
-            count_include_pad=False,
-        )
-
-        pooled_x = (
-            pooled_sum
-            / pooled_valid_fraction.clamp_min(self.eps)
-        )
-
-        return pooled_x, pooled_valid_fraction
-
-    def _pool_geo_weights(
-        self,
-        *,
-        height: int,
-        width: int,
-        device: torch.device,
-        dtype: torch.dtype,
-        kernel_size: int,
-    ) -> torch.Tensor:
-        """
-        Pool latitude-area weights using the same geometry as the error.
-        """
-        lat_weights = self.latitude_weights.to(
-            device=device,
-            dtype=dtype,
-        )
-
-        if lat_weights.numel() != height:
-            raise ValueError(
-                f"Latitude count {lat_weights.numel()} "
-                f"does not match tensor height {height}"
-            )
-
-        geo_weights = lat_weights.view(
-            1,
-            1,
-            height,
-            1,
-        ).expand(
-            1,
-            1,
-            height,
-            width,
-        )
-
-        stride = self._stride_for_scale(kernel_size)
-
-        return F.avg_pool2d(
-            geo_weights,
-            kernel_size=kernel_size,
-            stride=stride,
-            ceil_mode=True,
-            count_include_pad=False,
-        )
 
     def _single_scale_loss(
         self,
