@@ -3,6 +3,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 import lightning as L
 import torch
@@ -221,6 +222,7 @@ def _core_train(
                 "target_mode": s.target_mode,
                 "neural_seed": member_seed,
                 "neural_repeat": member[1] if member is not None else 0,
+                "validation_monitor": s.validation_monitor,
             }
         )
 
@@ -292,6 +294,16 @@ def _core_train(
                 name=s.net_name,
                 **net_kwargs,
             ).to(device)
+
+            # Validation monitoring
+            model.validation_monitor_key = s.validation_monitor_key
+            model.validation_monitor_mode = s.validation_monitor_mode
+
+            logger.info(
+                "Validation monitor: %s (%s)",
+                s.validation_monitor_key,
+                s.validation_monitor_mode,
+            )
 
             # Memory format optimization
             model.channels_last = execution.channels_last and device.type == "cuda"
@@ -468,6 +480,8 @@ def _core_train(
                         ckpt_folder_path=checkpoints_dir,
                         patience=s.early_stopping_patience,
                         suffix=suffix,
+                        monitor=s.validation_monitor_key,
+                        mode=s.validation_monitor_mode,
                     ),
                     training_profiler,
                 ],
@@ -485,8 +499,9 @@ def _core_train(
             early_stopping = train_trainer.early_stopping_callback
             if early_stopping is not None:
                 logger.info(
-                    "Training finished | epochs=%d | best_val=%.6f | early_stopped=%s",
+                    "Training finished | epochs=%d | best_%s=%.6f | early_stopped=%s",
                     train_trainer.current_epoch,
+                    s.validation_monitor_key,
                     float(early_stopping.best_score),
                     early_stopping.stopped_epoch > 0,
                 )
@@ -534,6 +549,8 @@ def init_callbacks(
     weights_folder_path: str | Path,
     patience: int,
     suffix: str = "",
+    monitor: str = "val_loss",
+    mode: Literal["min", "max"] = "min",
 ):
     # Initialize trainer callbacks
     callbacks = []
@@ -541,10 +558,10 @@ def init_callbacks(
     # Early stopping
     callbacks.append(
         RichEarlyStopping(
-            monitor="val_loss",
+            monitor=monitor,
             patience=patience,
             verbose=get_logging_mode() != "batch",
-            mode="min",
+            mode=mode,
         )
     )
 
@@ -564,9 +581,9 @@ def init_callbacks(
     callbacks.append(
         ModelCheckpoint(
             dirpath=weights_folder_path,
-            monitor="val_loss",
+            monitor=monitor,
             save_top_k=1,
-            mode="min",
+            mode=mode,
             filename=f"weights{suffix}",
             enable_version_counter=False,
         )

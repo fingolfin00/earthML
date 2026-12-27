@@ -17,6 +17,7 @@ from .definitions import (
     NormalizationMode,
     SplitStrategy,
     TargetMode,
+    ValidationMonitor,
 )
 from .persistence import atomic_write_text
 
@@ -148,6 +149,8 @@ class Settings:
 
     train_fraction: float = 0.85
     accumulate_grad_batches: int = 2
+
+    validation_monitor: ValidationMonitor = "loss"
     early_stopping_patience: int = 10
 
     trainer_precision: TrainerPrecision = "16-mixed"
@@ -544,6 +547,18 @@ class Settings:
             or self.neural_repeats > 1
         )
 
+    @property
+    def validation_monitor_key(self) -> str:
+        return f"val_{self.validation_monitor}"
+
+    @property
+    def validation_monitor_mode(self) -> Literal["min", "max"]:
+        return (
+            "max"
+            if self.validation_monitor == "tcc"
+            else "min"
+        )
+
 
     def make_dirs(self) -> None:
         for directory in (
@@ -710,9 +725,14 @@ class Settings:
 
 
     def __post_init__(self) -> None:
-        # Frozen dataclasses are only shallowly immutable. Copy containers so
-        # callers and dataclasses.replace() do not share mutable configuration.
-        for name in ("leadtimes", "region", "loss_kwargs", "smaatunet_kwargs", "convnext_kwargs"):
+        # Frozen dataclasses are only shallowly immutable
+        for name in (
+            "leadtimes",
+            "region",
+            "loss_kwargs",
+            "smaatunet_kwargs",
+            "convnext_kwargs",
+        ):
             object.__setattr__(self, name, deepcopy(getattr(self, name)))
 
         object.__setattr__(
@@ -1151,4 +1171,10 @@ class Settings:
                 "input_realization_avg removes the realization dimension, so "
                 "channel_representation='realization' is not applicable. "
                 "Use channel_representation='variable'."
+            )
+
+        if self.validation_monitor not in get_args(ValidationMonitor):
+            raise ValueError(
+                f"Unsupported validation_monitor="
+                f"{self.validation_monitor!r}"
             )

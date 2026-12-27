@@ -51,6 +51,7 @@ from .definitions import (
     TimeDimBasis,
     TimeRange,
     TimeRangeSplit,
+    ValidationMonitor,
     Variable,
     VariableName,
 )
@@ -90,6 +91,7 @@ __all__ = [
     "TimeDimBasis",
     "TimeRange",
     "TimeRangeSplit",
+    "ValidationMonitor",
     "Variable",
     "VariableName",
     # aggregation utils

@@ -47,6 +47,13 @@ NormalizationMode = float | int | torch.Tensor | Literal[
     "sample",
 ]
 
+ValidationMonitor = Literal[
+    "loss",
+    "rmse",
+    "mae",
+    "tcc",
+]
+
 AggFieldName = Literal[
     "mean_absolute_correction",
     "mean_absolute_positive_correction",
@@ -96,7 +103,7 @@ class Leadtime:
         if self.unit == "months":
             return pd.Timedelta(days=self.value * month_length_days)
         return pd.to_timedelta(f"{self.value} {self.unit}")
-    
+
     def to_offset(self) -> pd.Timedelta | pd.DateOffset:
         if self.unit == LeadtimeUnit.MONTHS:
             return pd.DateOffset(months=self.value)

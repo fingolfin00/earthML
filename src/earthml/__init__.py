@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         TargetMode,
         TimeRange,
         TimeRangeSplit,
+        ValidationMonitor,
         aggregate_leadtime_da,
         aggregate_leadtime_da_dayweighted,
         # Aggregation
@@ -223,6 +224,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "FieldName": (".base", "FieldName"),
     "AggFieldName": (".base", "AggFieldName"),
     "TimeRangeSplit": (".base", "TimeRangeSplit"),
+    "ValidationMonitor": (".base", "ValidationMonitor"),
     "Settings": (".base", "Settings"),
 
     # Dataset I/O

@@ -219,6 +219,10 @@ class EarthMLLightningModule(L.LightningModule):
 
         self.optimizer_lr = optimizer_lr
         self.weight_decay = weight_decay
+
+        self.validation_monitor_key = "val_loss"
+        self.validation_monitor_mode: Literal["min", "max"] = "min"
+
         self.channels_last = False
 
         # ------------------------------------------------------
@@ -698,7 +702,7 @@ class EarthMLLightningModule(L.LightningModule):
     def configure_optimizers(
         self,
     ) -> OptimizerLRScheduler:
-        # TODO: allow passing optimizer and lr scheduler settings
+
         optimizer = torch.optim.AdamW(
             self.parameters(),
             lr=self.optimizer_lr,
@@ -708,8 +712,7 @@ class EarthMLLightningModule(L.LightningModule):
         scheduler = (
             torch.optim.lr_scheduler.ReduceLROnPlateau(
                 optimizer,
-                mode="min",
-                # mode="max", # in original NOAA implemenetation: probably a bug, definetely a bug
+                mode=self.validation_monitor_mode,
                 factor=0.1,
                 patience=4,
                 min_lr=1e-8,
@@ -720,7 +723,7 @@ class EarthMLLightningModule(L.LightningModule):
             "optimizer": optimizer,
             "lr_scheduler": {
                 "scheduler": scheduler,
-                "monitor": "val_loss",
+                "monitor": self.validation_monitor_key,
                 "interval": "epoch",
                 "frequency": 1,
             },
