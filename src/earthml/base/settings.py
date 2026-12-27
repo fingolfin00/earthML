@@ -434,6 +434,8 @@ class Settings:
             "lambda_batch_mean": "lb",
             "pool_stride": "st",
             "delta": "d",
+            "patch_reduction": "pr",
+            "min_valid_fraction": "mvf",
         }
 
         excluded = {"eps"}

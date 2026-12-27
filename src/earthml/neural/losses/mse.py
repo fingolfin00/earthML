@@ -1,4 +1,5 @@
 import math
+from typing import Literal
 
 import torch
 import torch.nn.functional as F
@@ -787,40 +788,35 @@ class SpatialCVaRMSELoss(nn.Module):
     """
     Latitude-weighted global MSE plus a spatial CVaR penalty.
 
-    The spatial field is divided into non-overlapping patches.
-    MSE is computed independently for each patch, and the mean
-    of the worst fraction of patch losses is added to the global loss.
-
-    This reduces compensation between well-performing and poorly-performing
-    geographical regions.
-
     Loss:
 
         global_geo_mse + lambda_cvar * spatial_cvar_mse
 
-    Args:
-        latitudes:
-            Latitude coordinate with shape (H,).
+    patch_reduction:
+        batch:
+            Select the worst geographical patches after
+            averaging over samples.
 
-        patch_size:
-            Spatial patch size in grid cells.
+        sample:
+            Select the worst patches independently for
+            each sample.
 
-        cvar_fraction:
-            Fraction of worst patches included in the CVaR term.
-            For example, 0.2 means the worst 20% of patches.
+        joint:
+            Select the worst sample-patch combinations
+            across the entire batch.
 
-        lambda_cvar:
-            Weight applied to the spatial CVaR term.
-
-        eps:
-            Numerical stability constant.
+    min_valid_fraction:
+        Minimum valid fraction of the nominal patch area.
     """
+
     def __init__(
         self,
         latitudes: torch.Tensor,
         patch_size: int = 10,
         cvar_fraction: float = 0.2,
         lambda_cvar: float = 0.5,
+        patch_reduction: Literal["batch", "sample", "joint"] = "batch",
+        min_valid_fraction: float = 0.25,
         eps: float = 1e-8,
     ) -> None:
         super().__init__()
@@ -829,14 +825,37 @@ class SpatialCVaRMSELoss(nn.Module):
             raise ValueError("patch_size must be positive")
 
         if not 0.0 < cvar_fraction <= 1.0:
-            raise ValueError(
-                "cvar_fraction must be in (0, 1]"
-            )
+            raise ValueError("cvar_fraction must be in (0, 1]")
+
+        if not math.isfinite(lambda_cvar) or lambda_cvar < 0.0:
+            raise ValueError("lambda_cvar must be finite and non-negative")
+
+        if patch_reduction not in {"batch", "sample", "joint"}:
+            raise ValueError(f"Unsupported patch_reduction={patch_reduction!r}")
+
+        if not 0.0 <= min_valid_fraction <= 1.0:
+            raise ValueError("min_valid_fraction must be in [0, 1]")
+
+        if not math.isfinite(eps) or eps <= 0.0:
+            raise ValueError("eps must be finite and positive")
 
         self.patch_size = int(patch_size)
         self.cvar_fraction = float(cvar_fraction)
         self.lambda_cvar = float(lambda_cvar)
+        self.patch_reduction = patch_reduction
+        self.min_valid_fraction = float(min_valid_fraction)
         self.eps = float(eps)
+
+        latitudes = torch.as_tensor(
+            latitudes,
+            dtype=torch.float32,
+        )
+
+        self.register_buffer(
+            "latitudes",
+            latitudes,
+            persistent=False,
+        )
 
         self.global_loss = GeoMaskedMSELoss(
             latitudes=latitudes,
@@ -844,7 +863,7 @@ class SpatialCVaRMSELoss(nn.Module):
             persistent=False,
         )
 
-        self.loss_components = None
+        self.loss_components: dict[str, torch.Tensor] | None = None
 
     def forward(
         self,
@@ -852,6 +871,13 @@ class SpatialCVaRMSELoss(nn.Module):
         y_true: torch.Tensor,
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
+
+        if y_pred.shape != y_true.shape:
+            raise ValueError("y_pred and y_true must have the same shape")
+
+        if y_pred.ndim != 4:
+            raise ValueError("Expected tensors with shape (N, C, H, W)")
+
         mask_b = expand_mask_to(
             y_true,
             mask,
@@ -860,24 +886,46 @@ class SpatialCVaRMSELoss(nn.Module):
             dtype=torch.bool,
         )
 
+        y_pred = y_pred.float().masked_fill(~mask_b, 0.0)
+        y_true = y_true.float().masked_fill(~mask_b, 0.0)
+
+        # ----------------------------------------------------------
+        # Global geographical MSE
+        # ----------------------------------------------------------
+
         global_loss = self.global_loss(
             y_pred,
             y_true,
             mask=mask_b,
         )
 
-        cvar_loss, _, _, _ = spatial_cvar_mse(
-            y_pred,
-            y_true,
-            mask_b,
-            patch_size=self.patch_size,
-            cvar_fraction=self.cvar_fraction,
-            eps=self.eps,
-        )
+        # ----------------------------------------------------------
+        # Spatial CVaR penalty
+        # ----------------------------------------------------------
+
+        cvar_loss = global_loss.new_zeros(())
+
+        if self.lambda_cvar > 0.0:
+
+            cvar_loss, _, _, _ = spatial_cvar_mse(
+                y_pred,
+                y_true,
+                mask_b,
+                patch_size=self.patch_size,
+                cvar_fraction=self.cvar_fraction,
+                eps=self.eps,
+                latitudes=self.latitudes,
+                patch_reduction=self.patch_reduction,
+                min_valid_fraction=self.min_valid_fraction,
+            )
 
         weighted_cvar_loss = (
             self.lambda_cvar * cvar_loss
         )
+
+        # ----------------------------------------------------------
+        # Total loss
+        # ----------------------------------------------------------
 
         total_loss = (
             global_loss

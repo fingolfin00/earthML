@@ -1,4 +1,5 @@
 import math
+from typing import Literal
 
 import torch
 import torch.nn.functional as F
@@ -653,73 +654,146 @@ def spatial_patch_mse(
     *,
     patch_size: int,
     eps: float,
-) -> tuple[
-    torch.Tensor,
-    torch.Tensor,
-]:
+    latitudes: torch.Tensor | None = None,
+    patch_reduction: Literal["batch", "sample", "joint"] = "batch",
+    min_valid_fraction: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
     """
-    Compute spatial patch MSE.
+    Compute spatial patch MSE over non-overlapping windows.
 
-    Returns
-    -------
-    spatial_patch_mse
-        Shape (Hp, Wp).
+    If latitudes are provided, errors within each patch are
+    weighted by cosine latitude.
 
-    valid_spatial_patches
-        Boolean mask with shape (Hp, Wp).
+    patch_reduction:
+        batch:
+            Average over samples and channels.
+            Returns (Hp, Wp).
+
+        sample, joint:
+            Average over channels only.
+            Returns (N, Hp, Wp).
+
+    min_valid_fraction:
+        Minimum fraction of the nominal patch area occupied
+        by valid grid cells.
     """
-    mask_f = expand_mask_to(
+
+    if error.ndim != 4:
+        raise ValueError("Expected error shape (N, C, H, W)")
+
+    if patch_size < 1:
+        raise ValueError("patch_size must be positive")
+
+    if patch_reduction not in {"batch", "sample", "joint"}:
+        raise ValueError(f"Unsupported patch_reduction={patch_reduction!r}")
+
+    if not 0.0 <= min_valid_fraction <= 1.0:
+        raise ValueError("min_valid_fraction must be in [0, 1]")
+
+    error = error.float()
+
+    mask_b = expand_mask_to(
         error,
         mask,
-    ).to(dtype=error.dtype)
+    ).to(
+        device=error.device,
+        dtype=torch.bool,
+    )
 
-    pooled_sq_err = F.avg_pool2d(
-        error.square() * mask_f,
+    error = error.masked_fill(
+        ~mask_b,
+        0.0,
+    )
+
+    mask_f = mask_b.to(dtype=error.dtype)
+
+    # ----------------------------------------------------------
+    # Geographical weights
+    # ----------------------------------------------------------
+
+    if latitudes is None:
+        weights = mask_f
+
+    else:
+        geo_weights = latitude_weights(
+            error,
+            latitudes,
+        ).clamp_min(0.0)
+
+        weights = geo_weights * mask_f
+
+    # ----------------------------------------------------------
+    # Spatial patch aggregation
+    # ----------------------------------------------------------
+
+    pool_kwargs = dict(
         kernel_size=patch_size,
         stride=patch_size,
         ceil_mode=True,
         count_include_pad=False,
+        divisor_override=1,
     )
 
-    patch_valid_fraction = F.avg_pool2d(
+    patch_sq_error = F.avg_pool2d(
+        error.square() * weights,
+        **pool_kwargs,
+    )
+
+    patch_weights = F.avg_pool2d(
+        weights,
+        **pool_kwargs,
+    )
+
+    patch_valid_count = F.avg_pool2d(
         mask_f,
-        kernel_size=patch_size,
-        stride=patch_size,
-        ceil_mode=True,
-        count_include_pad=False,
+        **pool_kwargs,
     )
 
-    patch_mse = (
-        pooled_sq_err
-        / patch_valid_fraction.clamp_min(eps)
+    patch_valid_fraction = (
+        patch_valid_count / patch_size**2
     )
 
     patch_valid = (
-        patch_valid_fraction > 0
+        (patch_weights > 0.0)
+        & (patch_valid_fraction >= min_valid_fraction)
     )
 
-    patch_error_sum = (
-        patch_mse
-        * patch_valid
-    ).sum(dim=(0, 1))
+    patch_mse = (
+        patch_sq_error
+        / patch_weights.clamp_min(eps)
+    )
+
+    patch_mse = patch_mse.masked_fill(
+        ~patch_valid,
+        0.0,
+    )
+
+    # ----------------------------------------------------------
+    # Sample and channel reduction
+    # ----------------------------------------------------------
+
+    reduce_dims = (
+        (0, 1)
+        if patch_reduction == "batch"
+        else (1,)
+    )
+
+    patch_error_sum = patch_mse.sum(
+        dim=reduce_dims,
+    )
 
     patch_count = patch_valid.sum(
-        dim=(0, 1)
+        dim=reduce_dims,
     )
 
-    spatial_patch_mse = (
+    spatial_mse = (
         patch_error_sum
         / patch_count.clamp_min(1)
     )
 
-    valid_spatial_patches = (
-        patch_count > 0
-    )
+    valid_spatial_patches = patch_count > 0
 
-    return (
-        spatial_patch_mse,
-        valid_spatial_patches,
-    )
+    return spatial_mse, valid_spatial_patches
 
 
 def spatial_cvar_mse(
@@ -730,58 +804,163 @@ def spatial_cvar_mse(
     patch_size: int,
     cvar_fraction: float,
     eps: float,
+    latitudes: torch.Tensor | None = None,
+    patch_reduction: Literal["batch", "sample", "joint"] = "batch",
+    min_valid_fraction: float = 0.0,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
 ]:
-    patch_mse, valid_spatial_patches = (
-        spatial_patch_mse(
-            y_pred - y_true,
-            mask,
-            patch_size=patch_size,
-            eps=eps,
-        )
-    )
+    """
+    Compute the mean MSE of the worst fraction of spatial patches.
 
-    patch_losses = patch_mse[
-        valid_spatial_patches
-    ]
+    batch:
+        Select worst patches after averaging over samples.
 
-    if patch_losses.numel() == 0:
+    sample:
+        Select worst patches independently for each sample
+        and average the resulting sample-wise tail losses.
+
+    joint:
+        Select worst sample-patch combinations across
+        the entire batch.
+    """
+
+    if not 0.0 < cvar_fraction <= 1.0:
         raise ValueError(
-            "No valid spatial patches."
+            "cvar_fraction must be in (0, 1]"
         )
 
-    num_worst = max(
-        1,
-        math.ceil(
-            cvar_fraction
-            * patch_losses.numel()
-        ),
+    patch_mse, valid_spatial_patches = spatial_patch_mse(
+        y_pred.float() - y_true.float(),
+        mask,
+        patch_size=patch_size,
+        eps=eps,
+        latitudes=latitudes,
+        patch_reduction=patch_reduction,
+        min_valid_fraction=min_valid_fraction,
     )
 
-    worst_patch_losses, worst_indices = (
-        torch.topk(
+    # ----------------------------------------------------------
+    # Batch and joint tail selection
+    # ----------------------------------------------------------
+
+    if patch_reduction in {"batch", "joint"}:
+
+        patch_losses = patch_mse[
+            valid_spatial_patches
+        ]
+
+        if patch_losses.numel() == 0:
+            raise ValueError("No valid spatial patches.")
+
+        num_worst = max(
+            1,
+            math.ceil(
+                cvar_fraction * patch_losses.numel()
+            ),
+        )
+
+        worst_patch_losses, worst_indices = torch.topk(
             patch_losses,
             k=num_worst,
         )
-    )
 
-    valid_locations = torch.nonzero(
-        valid_spatial_patches,
-        as_tuple=False,
-    )
+        valid_locations = torch.nonzero(
+            valid_spatial_patches,
+            as_tuple=False,
+        )
 
-    worst_patch_locations = (
-        valid_locations[
+        worst_patch_locations = valid_locations[
             worst_indices
         ]
-    )
+
+        cvar_loss = worst_patch_losses.mean()
+
+    # ----------------------------------------------------------
+    # Sample-wise tail selection
+    # ----------------------------------------------------------
+
+    else:
+        sample_losses = []
+        sample_locations = []
+        sample_patch_losses = []
+
+        for sample_idx in range(patch_mse.shape[0]):
+
+            sample_mse = patch_mse[sample_idx]
+            sample_valid = valid_spatial_patches[sample_idx]
+
+            patch_losses = sample_mse[sample_valid]
+
+            if patch_losses.numel() == 0:
+                continue
+
+            num_worst = max(
+                1,
+                math.ceil(
+                    cvar_fraction * patch_losses.numel()
+                ),
+            )
+
+            worst_losses, worst_indices = torch.topk(
+                patch_losses,
+                k=num_worst,
+            )
+
+            valid_locations = torch.nonzero(
+                sample_valid,
+                as_tuple=False,
+            )
+
+            worst_locations = valid_locations[
+                worst_indices
+            ]
+
+            # Include sample index in patch coordinates
+            sample_indices = torch.full(
+                (worst_locations.shape[0], 1),
+                sample_idx,
+                device=worst_locations.device,
+                dtype=worst_locations.dtype,
+            )
+
+            worst_locations = torch.cat(
+                (
+                    sample_indices,
+                    worst_locations,
+                ),
+                dim=1,
+            )
+
+            sample_losses.append(
+                worst_losses.mean()
+            )
+
+            sample_locations.append(worst_locations)
+            sample_patch_losses.append(worst_losses)
+
+        if not sample_losses:
+            raise ValueError("No valid spatial patches.")
+
+        cvar_loss = torch.stack(
+            sample_losses
+        ).mean()
+
+        worst_patch_locations = torch.cat(
+            sample_locations,
+            dim=0,
+        )
+
+        worst_patch_losses = torch.cat(
+            sample_patch_losses,
+            dim=0,
+        )
 
     return (
-        worst_patch_losses.mean(),
+        cvar_loss,
         worst_patch_locations,
         worst_patch_losses,
         patch_mse,
