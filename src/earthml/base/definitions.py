@@ -54,6 +54,11 @@ ValidationMonitor = Literal[
     "tcc",
 ]
 
+ValidationMonitorSpace = Literal[
+    "normalized",
+    "physical",
+]
+
 AggFieldName = Literal[
     "mean_absolute_correction",
     "mean_absolute_positive_correction",

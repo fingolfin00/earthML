@@ -18,6 +18,7 @@ from .definitions import (
     SplitStrategy,
     TargetMode,
     ValidationMonitor,
+    ValidationMonitorSpace,
 )
 from .persistence import atomic_write_text
 
@@ -151,6 +152,8 @@ class Settings:
     accumulate_grad_batches: int = 2
 
     validation_monitor: ValidationMonitor = "loss"
+    validation_monitor_space: ValidationMonitorSpace = "normalized"
+
     early_stopping_patience: int = 10
 
     trainer_precision: TrainerPrecision = "16-mixed"
@@ -549,6 +552,10 @@ class Settings:
 
     @property
     def validation_monitor_key(self) -> str:
+
+        if self.validation_monitor_space == "physical":
+            return f"val_physical_{self.validation_monitor}"
+
         return f"val_{self.validation_monitor}"
 
     @property
@@ -1178,3 +1185,31 @@ class Settings:
                 f"Unsupported validation_monitor="
                 f"{self.validation_monitor!r}"
             )
+
+        if self.validation_monitor_space not in get_args(
+            ValidationMonitorSpace
+        ):
+            raise ValueError(
+                f"Unsupported validation_monitor_space="
+                f"{self.validation_monitor_space!r}"
+            )
+
+        if self.validation_monitor_space == "physical":
+
+            if self.validation_monitor not in {"rmse", "mae"}:
+                raise ValueError(
+                    "Physical validation monitoring is only "
+                    "supported for RMSE and MAE."
+                )
+
+            if any(
+                isinstance(spec, str) and spec == "sample"
+                for spec in (
+                    self.normalization_target_mean,
+                    self.normalization_target_std,
+                )
+            ):
+                raise ValueError(
+                    "Physical validation monitoring does not yet "
+                    "support sample-dependent target normalization."
+                )

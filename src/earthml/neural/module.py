@@ -17,6 +17,7 @@ from ..logging import get_logger
 
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
+    expand_mask_to,
     MaskedBias,
     MaskedGeoBias,
     MaskedGeoMAE,
@@ -30,6 +31,7 @@ from .metrics import (
     MaskedStdRatio,
     MaskedTemporalCorr,
 )
+from .normalize import Normalize
 
 logger = get_logger(__name__)
 
@@ -223,6 +225,9 @@ class EarthMLLightningModule(L.LightningModule):
         self.validation_monitor_key = "val_loss"
         self.validation_monitor_mode: Literal["min", "max"] = "min"
 
+        self.validation_target_normalizer: Normalize | None = None
+        self.val_physical_metrics: MetricCollection | None = None
+
         self.channels_last = False
 
         # ------------------------------------------------------
@@ -345,6 +350,110 @@ class EarthMLLightningModule(L.LightningModule):
         )
 
         self.test_metrics = test_metrics
+
+    def configure_physical_validation(
+        self,
+        normalize_target: Normalize,
+    ) -> None:
+        """
+        Configure physical-space RMSE and MAE for validation.
+
+        Only fixed target normalization statistics are supported.
+        """
+
+        if not normalize_target.fitted():
+            raise ValueError("Target normalizer must be fitted")
+
+        if normalize_target.uses_sample_stats:
+            raise ValueError("Physical validation does not yet support sample-dependent target normalization")
+
+        self.validation_target_normalizer = normalize_target
+
+        if self.metric_latitudes is None:
+            metrics = {
+                "rmse": MaskedRMSE(),
+                "mae": MaskedMAE(),
+            }
+
+        else:
+            metrics = {
+                "rmse": MaskedGeoRMSE(
+                    self.metric_latitudes,
+                ),
+                "mae": MaskedGeoMAE(
+                    self.metric_latitudes,
+                ),
+            }
+
+        # Validation-only buffers must not become required model weights during inference
+        for metric in metrics.values():
+            metric.register_buffer(
+                "latitude_weights",
+                metric.latitude_weights,
+                persistent=False,
+            )
+
+        self.val_physical_metrics = MetricCollection(
+            metrics,
+            prefix="val_physical_",
+        ).to(self.device)
+
+    def _update_physical_validation_metrics(
+        self,
+        prediction: torch.Tensor,
+        target: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        """
+        Evaluate RMSE and MAE in physical target units.
+
+        Additive components used to reconstruct physical
+        forecasts cancel when computing prediction errors.
+        """
+
+        if self.val_physical_metrics is None:
+            return
+
+        if self.validation_target_normalizer is None:
+            raise RuntimeError("Physical validation requires a target normalizer")
+
+        normalizer = self.validation_target_normalizer
+
+        prediction_physical = normalizer.inverse_tensor(
+            prediction.float(),
+        )
+
+        target_physical = normalizer.inverse_tensor(
+            target.float(),
+        )
+
+        mask_b = expand_mask_to(
+            target_physical,
+            mask,
+        )
+
+        prediction_physical = prediction_physical.masked_fill(
+            ~mask_b,
+            0.0,
+        )
+
+        target_physical = target_physical.masked_fill(
+            ~mask_b,
+            0.0,
+        )
+
+        self.val_physical_metrics.update(
+            prediction_physical,
+            target_physical,
+            mask_b,
+        )
+
+        self.log_dict(
+            self.val_physical_metrics,
+            on_step=False,
+            on_epoch=True,
+            logger=self.logger is not None,
+        )
 
     def _log_loss_components(
         self,
@@ -470,6 +579,17 @@ class EarthMLLightningModule(L.LightningModule):
         )
 
         # ------------------------------------------------------
+        # Physical validation metrics
+        # ------------------------------------------------------
+
+        if stage == "validation":
+            self._update_physical_validation_metrics(
+                prediction=mu,
+                target=y,
+                mask=mask,
+            )
+
+        # ------------------------------------------------------
         # Loss-specific components
         # ------------------------------------------------------
 
@@ -529,9 +649,7 @@ class EarthMLLightningModule(L.LightningModule):
         target_h: int,
         target_w: int,
     ) -> torch.Tensor:
-        """
-        Center-crop or replicate-pad x to the requested size.
-        """
+        """Center-crop or replicate-pad x to the requested size"""
         _, _, height, width = x.shape
 
         delta_h = target_h - height
@@ -803,20 +921,13 @@ class SplitDataModule(L.LightningDataModule):
         super().__init__()
 
         if split_strategy != "explicit" and not 0.0 < train_fraction < 1.0:
-            raise ValueError(
-                "train_fraction must be between 0 and 1, "
-                f"got {train_fraction}"
-            )
+            raise ValueError(f"train_fraction must be between 0 and 1, got {train_fraction}")
 
         if split_strategy == "explicit" and val_dataset is None:
-            raise ValueError(
-                "val_dataset is required when split_strategy='explicit'."
-            )
+            raise ValueError("val_dataset is required when split_strategy='explicit'")
 
         if split_strategy != "explicit" and val_dataset is not None:
-            raise ValueError(
-                "val_dataset must be None unless split_strategy='explicit'."
-            )
+            raise ValueError("val_dataset must be None unless split_strategy='explicit'")
 
         self.source_dataset = train_dataset
         self.explicit_val_dataset = val_dataset
@@ -845,9 +956,7 @@ class SplitDataModule(L.LightningDataModule):
         )
 
         if self.persistent_workers and self.num_workers == 0:
-            raise ValueError(
-                "persistent_workers=True requires num_workers > 0."
-            )
+            raise ValueError("persistent_workers=True requires num_workers > 0")
 
         self.train_indices: list[int] | None = None
         self.val_indices: list[int] | None = None
@@ -860,7 +969,7 @@ class SplitDataModule(L.LightningDataModule):
             ("val_subsamples", self.val_subsamples),
         ):
             if value is not None and value <= 0:
-                raise ValueError(f"{name} must be > 0.")
+                raise ValueError(f"{name} must be > 0")
 
 
     def setup(
@@ -1004,10 +1113,7 @@ class SplitDataModule(L.LightningDataModule):
         list[int], # val_time_indices
     ]:
         if self.split_strategy == "explicit":
-            raise RuntimeError(
-                "_get_indices() is not used for "
-                "split_strategy='explicit'."
-            )
+            raise RuntimeError("_get_indices() is not used for split_strategy='explicit'")
 
         n_times, samples_per_time = self._samples_per_initialization(
             self.source_dataset
@@ -1023,7 +1129,7 @@ class SplitDataModule(L.LightningDataModule):
                 "The requested split produces an empty partition: "
                 f"n_times={n_selected_times}, "
                 f"train_fraction={self.train_fraction}, "
-                f"n_train_times={n_train_times}."
+                f"n_train_times={n_train_times}"
             )
 
         if self.split_strategy == "time":
@@ -1048,9 +1154,7 @@ class SplitDataModule(L.LightningDataModule):
             )
 
         else:
-            raise ValueError(
-                f"Unknown split_strategy={self.split_strategy!r}"
-            )
+            raise ValueError(f"Unknown split_strategy={self.split_strategy!r}")
 
         train_time_indices = self._subsample_time_indices(
             train_time_indices,
@@ -1153,7 +1257,7 @@ class SplitDataModule(L.LightningDataModule):
 
 
 class SingleMonthBatchSampler(BatchSampler):
-    """Yield batches containing samples from exactly one calendar month."""
+    """Yield batches containing samples from exactly one calendar month"""
 
     def __init__(
         self,
@@ -1165,9 +1269,7 @@ class SingleMonthBatchSampler(BatchSampler):
         seed: int = 42,
     ) -> None:
         if batch_size < 1:
-            raise ValueError(
-                f"batch_size must be positive, got {batch_size}"
-            )
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
 
         self.dataset = dataset
         self.batch_size = int(batch_size)
@@ -1190,9 +1292,7 @@ class SingleMonthBatchSampler(BatchSampler):
             month = int(month)
 
             if not 1 <= month <= 12:
-                raise ValueError(
-                    f"Invalid month {month} at sample {index}"
-                )
+                raise ValueError(f"Invalid month {month} at sample {index}")
 
             self.month_to_indices.setdefault(month, []).append(index)
 
@@ -1209,9 +1309,7 @@ class SingleMonthBatchSampler(BatchSampler):
         )
 
         if months.ndim != 1:
-            raise ValueError(
-                f"Expected months shape (N,), got {tuple(months.shape)}"
-            )
+            raise ValueError(f"Expected months shape (N,), got {tuple(months.shape)}")
 
         return months
 
@@ -1247,8 +1345,7 @@ class SingleMonthBatchSampler(BatchSampler):
 
                 batches.append(batch)
 
-        # Also mix the order of months/batches. Batch contents remain
-        # month-homogeneous.
+        # Mix the order of months/batches, batch contents remain month-homogeneous
         if self.shuffle and batches:
             order = torch.randperm(
                 len(batches),
@@ -1257,8 +1354,7 @@ class SingleMonthBatchSampler(BatchSampler):
 
             batches = [batches[index] for index in order]
 
-        # Produce a different deterministic order next epoch even when
-        # Lightning does not explicitly call set_epoch().
+        # Produce a different deterministic order next epoch even when Lightning does not explicitly call set_epoch()
         self.epoch += 1
 
         yield from batches

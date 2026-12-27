@@ -223,6 +223,7 @@ def _core_train(
                 "neural_seed": member_seed,
                 "neural_repeat": member[1] if member is not None else 0,
                 "validation_monitor": s.validation_monitor,
+                "validation_monitor_space": s.validation_monitor_space,
             }
         )
 
@@ -391,6 +392,12 @@ def _core_train(
             if train_datamodule.val_dataset is not None:
                 train_datamodule.val_dataset.transform_x = normalize_input
                 train_datamodule.val_dataset.transform_y = normalize_target
+
+            # Configure physical validation metrics
+            if s.validation_monitor_space == "physical":
+                model.configure_physical_validation(
+                    normalize_target,
+                )
 
             # ----------------------------------------------------------
             # Training diagnostics

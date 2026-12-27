@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         TimeRange,
         TimeRangeSplit,
         ValidationMonitor,
+        ValidationMonitorSpace,
         aggregate_leadtime_da,
         aggregate_leadtime_da_dayweighted,
         # Aggregation
@@ -225,6 +226,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "AggFieldName": (".base", "AggFieldName"),
     "TimeRangeSplit": (".base", "TimeRangeSplit"),
     "ValidationMonitor": (".base", "ValidationMonitor"),
+    "ValidationMonitorSpace": (".base", "ValidationMonitorSpace"),
     "Settings": (".base", "Settings"),
 
     # Dataset I/O
