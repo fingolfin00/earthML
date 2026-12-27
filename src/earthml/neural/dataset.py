@@ -1,4 +1,6 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from operator import index
 from typing import Literal
 
 import numpy as np
@@ -9,14 +11,291 @@ from torch.utils.data import Dataset
 
 from ..base import ClimPeriod
 from ..logging import get_logger
-
 from .channels import ChannelInfo, validate_channels
 from .normalize import resolve_target_sample_kwargs
 
 logger = get_logger(__name__)
 
+# ==========================================================
+# Channel storage
+# ==========================================================
 
-class XarrayDataset(Dataset):
+@dataclass(frozen=True)
+class _ChannelStorage:
+    """One physical variable, with singleton axes for absent dimensions.
+
+    Both tensors have logical axis order (time, realization, latitude,
+    longitude). Missing dimensions occupy singleton axes, without allocating
+    repeated data.
+    """
+
+    values: torch.Tensor
+    mask: torch.Tensor
+
+    def select(
+        self,
+        time_indices: torch.Tensor,
+        realization_indices: torch.Tensor,
+        spatial_shape: tuple[int, int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        times = (
+            time_indices
+            if self.values.shape[0] > 1
+            else torch.zeros_like(time_indices)
+        )
+        realizations = (
+            realization_indices
+            if self.values.shape[1] > 1
+            else torch.zeros_like(realization_indices)
+        )
+
+        shape = (len(times), *spatial_shape)
+
+        return (
+            self.values[times, realizations].expand(shape),
+            self.mask[times, realizations].expand(shape),
+        )
+
+
+@dataclass(frozen=True)
+class _ChannelSelection:
+    """Map a logical tensor channel to one stored physical variable"""
+
+    storage_index: int
+    realization: int | None = None
+    period: int | None = None
+
+
+@dataclass(frozen=True)
+class _DatasetLayout:
+    time: str
+    realization: str | None
+    latitude: str
+    longitude: str
+    n_times: int
+    n_realizations: int
+    spatial_shape: tuple[int, int]
+
+    @property
+    def dims(self) -> tuple[str | None, ...]:
+        return (
+            self.time,
+            self.realization,
+            self.latitude,
+            self.longitude,
+        )
+
+    @classmethod
+    def from_dataset(
+        cls,
+        ds: xr.Dataset,
+        channels: Sequence[ChannelInfo],
+    ) -> "_DatasetLayout":
+        guessed = ds.earthml.guessed_dims
+        time = guessed.time
+        latitude = guessed.latitude
+        longitude = guessed.longitude
+        realization = guessed.realization
+
+        used_dims = {
+            dim
+            for channel in channels
+            for dim in ds[channel.name].dims
+        }
+
+        required = (time, latitude, longitude)
+
+        if any(dim is None or dim not in used_dims for dim in required):
+            raise ValueError(
+                f"Dataset must contain time and spatial dimensions: {used_dims}"
+            )
+
+        if realization not in used_dims:
+            realization = None
+
+        supported = set(required)
+        if realization is not None:
+            supported.add(realization)
+
+        if unexpected := used_dims - supported:
+            raise ValueError(f"Unsupported dataset dimensions: {unexpected}")
+
+        n_times = ds.sizes[time]
+        n_realizations = ds.sizes[realization] if realization is not None else 1
+        spatial_shape = (ds.sizes[latitude], ds.sizes[longitude])
+
+        if min(n_times, n_realizations, *spatial_shape) <= 0:
+            raise ValueError("Dataset dimensions must be nonempty")
+
+        return cls(
+            time=time,
+            realization=realization,
+            latitude=latitude,
+            longitude=longitude,
+            n_times=n_times,
+            n_realizations=n_realizations,
+            spatial_shape=spatial_shape,
+        )
+
+
+def _materialize_channel(
+    da: xr.DataArray,
+    layout: _DatasetLayout,
+    *,
+    fill_nan_value: float,
+    average_realizations: bool = False,
+) -> _ChannelStorage:
+    """Materialize one variable without broadcasting missing dimensions."""
+
+    dims = tuple(
+        dim
+        for dim in layout.dims
+        if dim is not None and dim in da.dims
+    )
+
+    # Own the array before filling it. Never mutate the source xarray object,
+    # which is also used for physical reconstruction.
+    values = np.array(
+        da.transpose(*dims).astype(np.float32).to_numpy(),
+        dtype=np.float32,
+        copy=True,
+    )
+
+    mask = np.isfinite(values)
+
+    if average_realizations and layout.realization in dims:
+        axis = dims.index(layout.realization)
+
+        # Match the previous target reduction: nanmean before filling,
+        # with validity determined by any finite ensemble member.
+        values = np.asarray(np.nanmean(values, axis=axis), dtype=np.float32)
+        mask = np.asarray(np.any(mask, axis=axis), dtype=np.bool_)
+        dims = tuple(dim for dim in dims if dim != layout.realization)
+
+    # No second full-sized filled array is retained.
+    np.copyto(
+        values,
+        np.float32(fill_nan_value),
+        where=~mask,
+    )
+
+    shape = tuple(
+        da.sizes[dim] if dim is not None and dim in dims else 1
+        for dim in layout.dims
+    )
+
+    return _ChannelStorage(
+        values=torch.from_numpy(values.reshape(shape)),
+        mask=torch.from_numpy(mask.reshape(shape)),
+    )
+
+
+def _normalize_indices(
+    indices: Sequence[int],
+    size: int,
+) -> list[int]:
+    result = []
+
+    for item in indices:
+        idx = index(item)
+
+        if idx < 0:
+            idx += size
+
+        if not 0 <= idx < size:
+            raise IndexError(f"Index {item} out of range for size {size}")
+
+        result.append(idx)
+
+    return result
+
+# ==========================================================
+# Raw sample and batch interface
+# ==========================================================
+
+class _RawDataset(Dataset):
+    """Common explicit raw-data interface for datasets and subsets"""
+
+    dtype = torch.float32
+
+    def get_raw_input_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        raise NotImplementedError
+
+    def get_raw_target_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        raise NotImplementedError
+
+    def get_raw_input(
+        self,
+        idx: int,
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        x, mask = self.get_raw_input_batch([idx], channels=channels)
+        return x[0], mask[0]
+
+    def get_raw_target(
+        self,
+        idx: int,
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        y, mask = self.get_raw_target_batch([idx], channels=channels)
+        return y[0], mask[0]
+
+    def get_raw_batch(
+        self,
+        indices: Sequence[int],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return untransformed (x, y, input_mask, target_mask)"""
+        indices = tuple(indices)
+
+        x, mx = self.get_raw_input_batch(indices)
+        y, my = self.get_raw_target_batch(indices)
+
+        return x, y, mx, my
+
+    def get_raw_sample(
+        self,
+        idx: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        x, mx = self.get_raw_input(idx)
+        y, my = self.get_raw_target(idx)
+
+        return x, y, mx, my
+
+    def iter_raw_batches(
+        self,
+        batch_size: int,
+    ) -> Iterator[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
+        """Iterate over raw batches in dataset sample order"""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+
+        for start in range(0, len(self), batch_size):
+            stop = min(start + batch_size, len(self))
+            yield self.get_raw_batch(range(start, stop))
+
+# ==========================================================
+# Xarray dataset
+# ==========================================================
+
+class XarrayDataset(_RawDataset):
+    """Store physical channels compactly and assemble model samples on demand.
+
+    Raw shapes exclude optional mask channels and use (N, C, H, W).
+    Input and target xarray datasets are retained for physical reconstruction.
+    """
+
     def __init__(
         self,
         input_ds: xr.Dataset,
@@ -28,7 +307,7 @@ class XarrayDataset(Dataset):
         transform_y_args: dict | None = None,
         channel_representation: Literal["variable", "realization", "init_period"] = "variable",
         init_period_dim: ClimPeriod = ClimPeriod.MONTH,
-        output_realizations: Literal["deterministic", "ensemble"] = "deterministic", # deterministic -> output R = 1, ensemble -> output R = input R
+        output_realizations: Literal["deterministic", "ensemble"] = "deterministic",
         fill_nan_value: float = 0.0,
         pass_mask_as_input_extra_channel: bool = False,
         torch_mask: Literal["target", "input", "both"] = "both",
@@ -36,40 +315,27 @@ class XarrayDataset(Dataset):
         sample_target_std: Literal["input", "target"] = "input",
         input_channels: Sequence[ChannelInfo] | None = None,
         target_channels: Sequence[ChannelInfo] | None = None,
-    ):
-        """
-        input_ds: xarray.Dataset
-        target_ds: xarray.Dataset
-        target_realization_avg: if True average target across realization dimensions, only used in channel_representation!="realization" branch
-        transform_x: callable with signature (x, **kwargs) -> x (for input)
-        transform_y: callable with signature (y, **kwargs) -> y (for target)
-        transform_x_args: dict of keyword args to pass to transform_x
-        transform_y_args: dict of keyword args to pass to transform_y
-        channel_representation: if "realization", treat the realization dimension R as channels (C), so output shape is (C=R,T,H,W).
-                                If "variable", treat realization as independent samples and merge R with T and output shape is (C,T*R,H,W).
-                                If "init_period", use "init_period_dim" to create M independent period channels, merge R with T and output
-                                shape is (C=M,T*R,H,W).
-        output_realizations: if "deterministic", the target will be averaged across R (if it has R) to produce a deterministic target (C,T,H,W).
-                             If "ensemble", the target will be repeated across R_in (the number of input realizations) and merged into channels.
-                             Only relevant if channel_representation is "realization". For other cases, target R dimension is merged with T and
-                             this setting is ignored.
-        init_period_dim: only relevant if channel_representation is "init_period"
-        fill_nan_value: value used to fill NaNs
-        pass_mask_as_input_extra_channel: pass mask as input channel
-        torch_mask: final mask to apply
-        sample_target_mean: use input or target mean for target data normalization
-        sample_target_std: use input or target std for target data normalization
-        input_channels: descriptors of source xarray variables, in desired order
-        target_channels: descriptors of source xarray variables, in desired order
-        """
+    ) -> None:
+        if not isinstance(input_ds, xr.Dataset) or not isinstance(target_ds, xr.Dataset):
+            raise TypeError("input_ds and target_ds must be xarray datasets")
+
+        if channel_representation not in ("variable", "realization", "init_period"):
+            raise ValueError(f"Unsupported channel representation: {channel_representation}")
+
+        if output_realizations not in ("deterministic", "ensemble"):
+            raise ValueError(f"Unsupported output_realizations: {output_realizations}")
+
+        if channel_representation == "init_period" and init_period_dim != ClimPeriod.MONTH:
+            raise NotImplementedError(
+                f"Only init_period_dim={ClimPeriod.MONTH} is supported"
+            )
+
+        self.input_ds = input_ds
+        self.target_ds = target_ds
         self.fill_nan_value = fill_nan_value
 
-        self.target_ds = target_ds
-        self.input_ds = input_ds
-        assert isinstance(self.input_ds, xr.Dataset) and isinstance(self.target_ds, xr.Dataset), \
-            f"Expected xr.Dataset, got input={type(self.input_ds)}, target={type(self.target_ds)}"
-
-        self.transform_x, self.transform_y = transform_x, transform_y
+        self.transform_x = transform_x
+        self.transform_y = transform_y
         self.transform_x_args = transform_x_args or {}
         self.transform_y_args = transform_y_args or {}
 
@@ -78,266 +344,95 @@ class XarrayDataset(Dataset):
         self.target_realization_avg = target_realization_avg
         self.output_realizations = output_realizations
         self.pass_mask_as_input_extra_channel = pass_mask_as_input_extra_channel
-
         self.sample_target_mean = sample_target_mean
         self.sample_target_std = sample_target_std
 
-        # Channel descriptors describe source variables here. Below they are expanded
-        # to reflect the final Torch channel ordering (realizations/periods/masks).
-        source_x = self._prepare_source_channels(self.input_ds, input_channels, "input")
-        source_y = self._prepare_source_channels(self.target_ds, target_channels, "target")
+        # ----------------------------------------------------------
+        # Source channels and sample layout
+        # ----------------------------------------------------------
 
-        # NumPy arrays with NaNs for missing data
-        self.x_np = self._transpose_dims_ds_to_da(
-            self.input_ds, variables=[c.name for c in source_x]
-        ).to_numpy()
-        self.x_np = np.asarray(self.x_np, dtype=np.float32)
-        assert len(self.x_np.shape) > 3 and len(self.x_np.shape) < 6, f"Input has shape {self.x_np.shape}"
-        # if x_np.ndim == 5 and x_np.shape[1] == 1:
-        #     x_np = x_np.squeeze(1)          # C,T,H,W squeeze R dimension if present
-        self.mask_x_np = np.isfinite(self.x_np)       # True where valid, False where masked
-        self.x_np_filled = np.where(self.mask_x_np, self.x_np, fill_nan_value)
+        source_x = self._prepare_source_channels(input_ds, input_channels, "input")
+        source_y = self._prepare_source_channels(target_ds, target_channels, "target")
 
-        self.y_np = self._transpose_dims_ds_to_da(
-            self.target_ds, variables=[c.name for c in source_y]
-        ).to_numpy()
-        self.y_np = np.asarray(self.y_np, dtype=np.float32)
-        assert len(self.y_np.shape) > 3 and len(self.y_np.shape) < 6, f"Target has shape {self.y_np.shape}"
-        # if y_np.ndim == 5 and y_np.shape[1] == 1:
-        #     y_np = y_np.squeeze(1)
-        self.mask_y_np = np.isfinite(self.y_np)
-        self.y_np_filled = np.where(self.mask_y_np, self.y_np, fill_nan_value)
+        x_layout = _DatasetLayout.from_dataset(input_ds, source_x)
+        y_layout = _DatasetLayout.from_dataset(target_ds, source_y)
 
-        assert all(d > 0 for d in self.x_np.shape), f"Input has zero-sized dimension: {self.x_np.shape}"
-        assert all(d > 0 for d in self.y_np.shape), f"Target has zero-sized dimension: {self.y_np.shape}"
+        if x_layout.n_times != y_layout.n_times:
+            raise ValueError("Input and target initialization counts differ")
 
-        # print(f"Dataset x mean: {np.nanmean(x_np)}, std: {np.nanstd(x_np)}")
-        # print(f"Dataset y mean: {np.nanmean(y_np)}, std: {np.nanstd(y_np)}")
-        # print("input vars:", list(input_ds.data_vars))
-        # print("target vars:", list(target_ds.data_vars))
-        # print(f"Input shape: {self.x_np.shape}, target shape: {self.y_np.shape}")
+        if x_layout.spatial_shape != y_layout.spatial_shape:
+            raise ValueError("Input and target spatial shapes differ")
+
+        times = pd.DatetimeIndex(input_ds[x_layout.time].values)
+        target_times = pd.DatetimeIndex(target_ds[y_layout.time].values)
+
+        if not times.equals(target_times):
+            raise ValueError("Input and target initialization times differ")
+
+        self.n_init_times = x_layout.n_times
+        self._spatial_shape = x_layout.spatial_shape
+
+        x_realizations = x_layout.n_realizations
+        average_target = (
+            channel_representation == "realization"
+            or target_realization_avg
+        )
+        y_realizations = 1 if average_target else y_layout.n_realizations
 
         if channel_representation == "realization":
-            logger.info("Realization as channel branch")
-            # X: merge R into C
-            if self.x_np_filled.ndim == 5:  # (C,T,R,H,W)
-                C, T, R, H, W = self.x_np_filled.shape
-                # Move realizations next to channels before flattening so time
-                # remains a true time axis after packing.
-                x_np_filled_ = self.x_np_filled.transpose(0, 2, 1, 3, 4).reshape(C * R, T, H, W)
-                mask_x_np_   = self.mask_x_np.transpose(0, 2, 1, 3, 4).reshape(C * R, T, H, W)
-            else:  # (C,T,H,W)
-                x_np_filled_ = self.x_np_filled                                  # (C,T,H,W)
-                mask_x_np_   = self.mask_x_np
-
-            self.x      = torch.from_numpy(x_np_filled_).float().permute(1, 0, 2, 3)  # (T,Cin,H,W)
-            self.x_mask = torch.from_numpy(mask_x_np_).bool().permute(1, 0, 2, 3)     # (T,Cin,H,W)
-
-            if output_realizations=="deterministic":
-                # Y: keep deterministic (always average if it has R, target_realization_avg ignored in this branch)
-                if self.y_np_filled.ndim == 5:  # (C,T,R,H,W)
-                    # If deterministic target is stored with R=1, this just squeezes/averages safely.
-                    y_np_filled_ = np.nanmean(self.y_np, axis=2)                            # -> (C,T,H,W)
-                    mask_y_np_   = np.any(self.mask_y_np, axis=2)                           # -> (C,T,H,W)
-                    y_np_filled_ = np.where(mask_y_np_, y_np_filled_, fill_nan_value)   # refill
-                else:  # (C,T,H,W)
-                    y_np_filled_ = self.y_np_filled
-                    mask_y_np_   = self.mask_y_np
-
-            elif output_realizations=="ensemble":
-                # Y: ensemble target with R_in realizations,
-                # then fold R into channels so y has Cout*R_in channels (matching model output convention).
-
-                R_in = self.x_np_filled.shape[2] if self.x_np_filled.ndim == 5 else 1
-
-                # Make deterministic base target y_det: (C, T, H, W)
-                if self.y_np_filled.ndim == 5:  # (C,T,R,H,W) -> deterministic base
-                    y_det = np.nanmean(self.y_np, axis=2)                   # (C,T,H,W)
-                    m_det = np.any(self.mask_y_np, axis=2)                  # (C,T,H,W)
-                    y_det = np.where(m_det, y_det, fill_nan_value) # refill
-                else:  # (C,T,H,W)
-                    y_det = self.y_np_filled
-                    m_det = self.mask_y_np
-
-                # Expand across R_in: (C,T,H,W) -> (C,T,R_in,H,W)
-                # Use repeat to physically materialize
-                y_rep = np.repeat(y_det[:, :, None, :, :], R_in, axis=2)  # (C,T,R_in,H,W)
-                m_rep = np.repeat(m_det[:, :, None, :, :], R_in, axis=2)  # (C,T,R_in,H,W)
-
-                # Fold R into channels: (C,T,R,H,W) -> (C*R,T,H,W)
-                C, T, R, H, W = y_rep.shape
-                y_np_filled_ = y_rep.transpose(0, 2, 1, 3, 4).reshape(C * R, T, H, W)
-                mask_y_np_   = m_rep.transpose(0, 2, 1, 3, 4).reshape(C * R, T, H, W)
-
-            else:
-                raise ValueError(f"Unsupported output_realizations={output_realizations}")
-
-            self.n_init_times = int(
-                self.input_ds.sizes[
-                    self.input_ds.earthml.guessed_dims.time
-                ]
+            self.samples_per_init = 1
+            target_channel_realizations = (
+                x_realizations if output_realizations == "ensemble" else 1
             )
+        else:
+            if (
+                x_realizations > 1
+                and y_realizations > 1
+                and x_realizations != y_realizations
+            ):
+                raise ValueError("Input and target realization counts differ")
 
-            if len(self.x) % self.n_init_times != 0:
-                raise ValueError(
-                    f"Dataset length {len(self.x)} is not divisible by "
-                    f"number of initialization times {self.n_init_times}."
-                )
+            self.samples_per_init = max(x_realizations, y_realizations)
+            target_channel_realizations = 1
 
-            self.samples_per_init = len(self.x) // self.n_init_times
+        base_months = torch.as_tensor(
+            times.month.to_numpy(),
+            dtype=torch.long,
+        )
+        self.months = base_months.repeat_interleave(self.samples_per_init)
 
-            self.y      = torch.from_numpy(y_np_filled_).float().permute(1, 0, 2, 3)  # (T,Cout,H,W)
-            self.y_mask = torch.from_numpy(mask_y_np_).bool().permute(1, 0, 2, 3)     # (T,Cout,H,W)
+        # ----------------------------------------------------------
+        # Logical tensor channels (no repeated storage)
+        # ----------------------------------------------------------
 
-            # print("TENSORS self.x", self.x.shape, "self.y", self.y.shape, "self.y_mask", self.y_mask.shape)
-            assert self.y.shape == self.y_mask.shape, (self.y.shape, self.y_mask.shape)
+        period_count = 12 if channel_representation == "init_period" else 1
+        target_representation = (
+            "realization" if channel_representation == "realization" else "variable"
+        )
 
-            # Basic spatial + sample checks (channels may differ)
-            assert self.x.shape[0]  == self.y.shape[0], (f"Mismatched dataset shape: x={self.x.shape}, y={self.y.shape}")  # same T
-            assert self.x.shape[2:] == self.y.shape[2:], (f"Mismatched dataset shape: x={self.x.shape}, y={self.y.shape}") # same H,W
-
-        elif channel_representation in ("variable", "init_period"):
-            if target_realization_avg and len(self.y_np.shape) == 5: # C,T,R,H,W
-                self.y_np_filled = np.nanmean(self.y_np, axis=2)                                # average over R
-                self.mask_y_np = np.any(self.mask_y_np, axis=2)                                 # valid if any realization is valid
-                self.y_np_filled = np.where(self.mask_y_np, self.y_np_filled, fill_nan_value)   # refill
-
-            # Uniform realizations: if one side has a singleton realization axis and the
-            # other has multiple members, repeat the singleton side to match before
-            # flattening (T,R) into the sample dimension.
-            x_has_r = len(self.x_np_filled.shape) == 5
-            y_has_r = len(self.y_np_filled.shape) == 5
-            x_r = self.x_np_filled.shape[2] if x_has_r else 1
-            y_r = self.y_np_filled.shape[2] if y_has_r else 1
-
-            if x_has_r and x_r > 1: # C,T,R,H,W
-                self.x = torch.from_numpy(self.x_np_filled).float().flatten(start_dim=1, end_dim=2).permute(1, 0, 2, 3) # (T*R),C,H,W
-                self.x_mask = torch.from_numpy(self.mask_x_np).bool().flatten(start_dim=1, end_dim=2).permute(1, 0, 2, 3)
-            else: # C,T,H,W
-                if x_has_r: # C,T,1,H,W -> squeeze singleton R
-                    x = torch.from_numpy(self.x_np_filled[:, :, 0, :, :]).float()
-                    self.x = x.permute(1, 0, 2, 3)
-                    x_mask = torch.from_numpy(self.mask_x_np[:, :, 0, :, :]).bool()
-                    self.x_mask = x_mask.permute(1, 0, 2, 3)
-                elif y_has_r and y_r > 1: # C,T,R,H,W
-                    R = y_r
-                    x = torch.from_numpy(self.x_np_filled).float()      # C,T,H,W
-                    x = x.unsqueeze(2).repeat(1, 1, R, 1, 1)                # C,T,R,H,W
-                    self.x = x.flatten(1, 2).permute(1, 0, 2, 3)            # (T*R),C,H,W
-                    x_mask = torch.from_numpy(self.mask_x_np).bool()      # C,T,H,W
-                    x_mask = x_mask.unsqueeze(2).repeat(1, 1, R, 1, 1)      # C,T,R,H,W
-                    self.x_mask = x_mask.flatten(1, 2).permute(1, 0, 2, 3)  # (T*R),C,H,W
-                else:
-                    self.x = torch.from_numpy(self.x_np_filled).float().permute(1, 0, 2, 3) # T,C,H,W
-                    self.x_mask = torch.from_numpy(self.mask_x_np).bool().permute(1, 0, 2, 3)
-            if y_has_r and y_r > 1:
-                self.y = torch.from_numpy(self.y_np_filled).float().flatten(start_dim=1, end_dim=2).permute(1, 0, 2, 3)
-                self.y_mask = torch.from_numpy(self.mask_y_np).bool().flatten(start_dim=1, end_dim=2).permute(1, 0, 2, 3)
-            else:
-                if y_has_r and x_r > 1: # C,T,1,H,W -> repeat singleton R to match input ensemble
-                    R = x_r
-                    y = torch.from_numpy(self.y_np_filled[:, :, 0, :, :]).float()     # C,T,H,W
-                    y = y.unsqueeze(2).repeat(1, 1, R, 1, 1)                           # C,T,R,H,W
-                    self.y = y.flatten(1, 2).permute(1, 0, 2, 3)                       # (T*R),C,H,W
-                    y_mask = torch.from_numpy(self.mask_y_np[:, :, 0, :, :]).bool()
-                    y_mask = y_mask.unsqueeze(2).repeat(1, 1, R, 1, 1)
-                    self.y_mask = y_mask.flatten(1, 2).permute(1, 0, 2, 3)
-                elif y_has_r: # C,T,1,H,W -> squeeze singleton R
-                    y = torch.from_numpy(self.y_np_filled[:, :, 0, :, :]).float()
-                    self.y = y.permute(1, 0, 2, 3)
-                    y_mask = torch.from_numpy(self.mask_y_np[:, :, 0, :, :]).bool()
-                    self.y_mask = y_mask.permute(1, 0, 2, 3)
-                elif x_has_r and x_r > 1: # C,T,R,H,W
-                    R = x_r
-                    y = torch.from_numpy(self.y_np_filled).float()     # C,T,H,W
-                    y = y.unsqueeze(2).repeat(1, 1, R, 1, 1)                # C,T,R,H,W
-                    self.y = y.flatten(1, 2).permute(1, 0, 2, 3)            # (T*R),C,H,W
-                    y_mask = torch.from_numpy(self.mask_y_np).bool()
-                    y_mask = y_mask.unsqueeze(2).repeat(1, 1, R, 1, 1)
-                    self.y_mask = y_mask.flatten(1, 2).permute(1, 0, 2, 3)
-                else:
-                    self.y = torch.from_numpy(self.y_np_filled).float().permute(1, 0, 2, 3)
-                    self.y_mask = torch.from_numpy(self.mask_y_np).bool().permute(1, 0, 2, 3)
-
-            # Expose samples per init time
-            self.n_init_times = int(
-                self.input_ds.sizes[
-                    self.input_ds.earthml.guessed_dims.time
-                ]
-            )
-
-            n_samples_x, n_channels_x, height_x, width_x = self.x.shape
-
-            if n_samples_x % self.n_init_times != 0:
-                raise ValueError(
-                    f"Dataset length {n_samples_x} is not divisible by "
-                    f"number of initialization times {self.n_init_times}."
-                )
-
-            self.samples_per_init = n_samples_x // self.n_init_times
-
-            if channel_representation == "init_period":
-                times = pd.DatetimeIndex(self.input_ds.time.values)
-                if init_period_dim == ClimPeriod.MONTH:
-                    # January -> 0, ..., December -> 11
-                    base_indices = torch.as_tensor(
-                        times.month.to_numpy() - 1,
-                        dtype=torch.long,
-                    )
-                    n_periods = 12
-                    period_indices = base_indices.repeat_interleave(self.samples_per_init)
-                    if len(period_indices) != n_samples_x:
-                        raise RuntimeError(
-                            f"Initialization-period construction produced "
-                            f"{len(period_indices)} indices for {n_samples_x} samples"
-                        )
-                else:
-                    raise NotImplementedError(f"Currently only init_period_dim={ClimPeriod.MONTH} is supported")
-
-                # Expand only input
-                expanded_values_x = self.x.new_zeros(n_samples_x, n_periods, n_channels_x, height_x, width_x)
-                sample_indices_x = torch.arange(n_samples_x)
-                expanded_values_x[sample_indices_x, period_indices] = self.x
-
-                expanded_mask_x = torch.zeros((n_samples_x, n_periods, n_channels_x, height_x, width_x), dtype=torch.bool)
-                expanded_mask_x[sample_indices_x, period_indices] = self.x_mask
-
-                self.x = expanded_values_x.flatten(1, 2)
-                self.x_mask = expanded_mask_x.flatten(1, 2)
-
-            # Final checks
-            assert self.x.numel() > 0, f"Empty torch dataset x: {self.x.shape}"
-            assert self.y.numel() > 0, f"Empty torch dataset y: {self.y.shape}"
-            assert self.x_mask.numel() > 0, f"Empty torch mask x_mask: {self.x_mask.shape}"
-            assert self.y_mask.numel() > 0, f"Empty torch mask y_mask: {self.y_mask.shape}"
-
-            # print("TENSORS self.x", self.x.shape, "self.y", self.y.shape, "self.y_mask", self.y_mask.shape)
-            assert self.x.shape == self.x_mask.shape, f"Mismatched x tensor and its mask shapes: x={self.x.shape}, x_mask={self.x_mask.shape}"
-            assert self.y.shape == self.y_mask.shape, f"Mismatched y tensor and its mask shapes: y={self.y.shape}, y_mask={self.y_mask.shape}"
-
-            # self.x = torch.tensor(self.input_ds.to_array().values, dtype=torch.float32).permute(1, 0, 2, 3)
-            # self.y = torch.tensor(self.target_ds.to_array().values, dtype=torch.float32).permute(1, 0, 2, 3)
-
-            assert self.x.shape[0] == self.y.shape[0], f"Mismatched sample dimension: x={self.x.shape}, y={self.y.shape}"
-            # assert self.x.shape[1] == self.y.shape[1], f"Mismatched channel dimension: x={self.x.shape}, y={self.y.shape}"
-            assert self.x.shape[2:] == self.y.shape[2:], f"Mismatched spatial dimensions: x={self.x.shape}, y={self.y.shape}"
-
-        # Metadata order is exactly the order of tensor channels after packing
         self.tensor_input_channels = self._expand_channel_info(
             source_x,
             representation=channel_representation,
-            realization_count=(self.x_np.shape[2] if self.x_np.ndim == 5 else 1),
-            period_count=(12 if channel_representation == "init_period" else 1),
+            realization_count=x_realizations,
+            period_count=period_count,
         )
-
         self.target_channels = self._expand_channel_info(
             source_y,
-            representation=("realization" if channel_representation == "realization" else "variable"),
-            realization_count=(
-                (self.x_np.shape[2] if self.x_np.ndim == 5 else 1)
-                if channel_representation == "realization" and output_realizations == "ensemble"
-                else 1
-            ),
+            representation=target_representation,
+            realization_count=target_channel_realizations,
+            period_count=1,
+        )
+
+        self._input_selection = self._make_channel_selection(
+            len(source_x),
+            representation=channel_representation,
+            realization_count=x_realizations,
+            period_count=period_count,
+        )
+        self._target_selection = self._make_channel_selection(
+            len(source_y),
+            representation=target_representation,
+            realization_count=target_channel_realizations,
             period_count=1,
         )
 
@@ -345,7 +440,9 @@ class XarrayDataset(Dataset):
 
         if self.pass_mask_as_input_extra_channel:
             if channel_representation == "realization":
-                self.input_channels += (ChannelInfo(name="input_mask", normalize=False),)
+                self.input_channels += (
+                    ChannelInfo(name="input_mask", normalize=False),
+                )
             else:
                 self.input_channels += tuple(
                     ChannelInfo(name=f"mask__{c.name}", normalize=False)
@@ -355,20 +452,40 @@ class XarrayDataset(Dataset):
         validate_channels(self.input_channels)
         validate_channels(self.target_channels)
 
-        if len(self.tensor_input_channels) != self.x.shape[1]:
-            raise ValueError(
-                "Input channel metadata does not match tensor shape: "
-                f"{len(self.tensor_input_channels)} != {self.x.shape[1]}"
-            )
+        n_samples = self.n_init_times * self.samples_per_init
 
-        if len(self.target_channels) != self.y.shape[1]:
-            raise ValueError(
-                "Target channel metadata does not match tensor shape: "
-                f"{len(self.target_channels)} != {self.y.shape[1]}"
-            )
+        self.x_shape = (
+            n_samples,
+            len(self.tensor_input_channels),
+            *self._spatial_shape,
+        )
+        self.y_shape = (
+            n_samples,
+            len(self.target_channels),
+            *self._spatial_shape,
+        )
 
-        self.months = self._make_sample_months()
-        assert len(self.months) == len(self.x)
+        # ----------------------------------------------------------
+        # Materialize each physical variable once
+        # ----------------------------------------------------------
+
+        self._input_storage = self._materialize_channels(
+            input_ds,
+            source_x,
+            x_layout,
+            label="input",
+        )
+        self._target_storage = self._materialize_channels(
+            target_ds,
+            source_y,
+            y_layout,
+            label="target",
+            average_realizations=average_target,
+        )
+
+    # ----------------------------------------------------------
+    # Channel metadata and layout
+    # ----------------------------------------------------------
 
     @staticmethod
     def _prepare_source_channels(
@@ -376,24 +493,18 @@ class XarrayDataset(Dataset):
         channels: Sequence[ChannelInfo] | None,
         label: str,
     ) -> tuple[ChannelInfo, ...]:
-        variables = tuple(v for v in ds.data_vars)
+        variables = tuple(ds.data_vars)
+
+        if not variables:
+            raise ValueError(f"{label} dataset contains no variables")
 
         if channels is None:
             channels = tuple(
                 ChannelInfo(
                     name=name,
-                    variable=ds[name].attrs.get(
-                        "channel_variable",
-                        name,
-                    ),
-                    temporal_offset=ds[name].attrs.get(
-                        "channel_temporal_offset",
-                        None,
-                    ),
-                    normalize=ds[name].attrs.get(
-                        "channel_normalize",
-                        True,
-                    ),
+                    variable=ds[name].attrs.get("channel_variable", name),
+                    temporal_offset=ds[name].attrs.get("channel_temporal_offset", None),
+                    normalize=ds[name].attrs.get("channel_normalize", True),
                 )
                 for name in variables
             )
@@ -419,43 +530,97 @@ class XarrayDataset(Dataset):
         realization_count: int,
         period_count: int,
     ) -> tuple[ChannelInfo, ...]:
-        from dataclasses import replace
-
-        if representation == "realization":
+        if representation == "realization" and realization_count > 1:
             return tuple(
                 replace(c, name=f"{c.name}__r{r}")
-                for c in channels for r in range(realization_count)
-            ) if realization_count > 1 else channels
+                for c in channels
+                for r in range(realization_count)
+            )
 
         if representation == "init_period":
-            # Tensor flatten(1, 2) uses period-major, then variable-major order
             return tuple(
                 replace(c, name=f"{c.name}__period{period}")
-                for period in range(period_count) for c in channels
+                for period in range(period_count)
+                for c in channels
             )
 
         return channels
 
+    @staticmethod
+    def _make_channel_selection(
+        n_channels: int,
+        *,
+        representation: str,
+        realization_count: int,
+        period_count: int,
+    ) -> tuple[_ChannelSelection, ...]:
+        if representation == "realization":
+            return tuple(
+                _ChannelSelection(storage_index=c, realization=r)
+                for c in range(n_channels)
+                for r in range(realization_count)
+            )
+
+        if representation == "init_period":
+            return tuple(
+                _ChannelSelection(storage_index=c, period=period)
+                for period in range(period_count)
+                for c in range(n_channels)
+            )
+
+        return tuple(_ChannelSelection(storage_index=c) for c in range(n_channels))
+
+    def _materialize_channels(
+        self,
+        ds: xr.Dataset,
+        channels: Sequence[ChannelInfo],
+        layout: _DatasetLayout,
+        *,
+        label: str,
+        average_realizations: bool = False,
+    ) -> tuple[_ChannelStorage, ...]:
+        logger.info("Materializing %s storage: %d variables", label, len(channels))
+
+        storage = tuple(
+            _materialize_channel(
+                ds[channel.name],
+                layout,
+                fill_nan_value=self.fill_nan_value,
+                average_realizations=average_realizations,
+            )
+            for channel in channels
+        )
+
+        nbytes = sum(
+            item.values.numel() * item.values.element_size()
+            + item.mask.numel() * item.mask.element_size()
+            for item in storage
+        )
+
+        logger.info("%s storage complete: %.2f GiB", label.capitalize(), nbytes / 1024**3)
+
+        return storage
 
     def target_to_input_channel_indices(self) -> tuple[int, ...]:
-        """Map target channels to central input channels, in target order.
-
-        Only unambiguous, normalizable central channels can supply target
-        sample statistics. Works on final tensor channel descriptors.
-        """
+        """Map target channels to unambiguous central input channels."""
         mapping: list[int] = []
+
         for target in self.target_channels:
             if target.variable is None:
                 raise ValueError(f"Target {target.name!r} has no physical variable")
 
             candidates = [
-                i for i, channel in enumerate(self.tensor_input_channels)
+                i
+                for i, channel in enumerate(self.tensor_input_channels)
                 if channel.variable == target.variable
                 and channel.temporal_offset in (0, None)
                 and channel.normalize
             ]
 
-            explicit = [i for i in candidates if self.tensor_input_channels[i].temporal_offset == 0]
+            explicit = [
+                i for i in candidates
+                if self.tensor_input_channels[i].temporal_offset == 0
+            ]
             candidates = explicit if explicit else candidates
 
             if len(candidates) != 1:
@@ -463,80 +628,115 @@ class XarrayDataset(Dataset):
                     f"Target {target.name!r} requires exactly one central input "
                     f"channel for {target.variable!r}, found {candidates}"
                 )
+
             mapping.append(candidates[0])
 
         return tuple(mapping)
 
-    def _make_sample_months(self) -> torch.Tensor:
-        times = pd.DatetimeIndex(self.input_ds.time.values)
-        base_months = torch.tensor([t.month for t in times], dtype=torch.long)
-
-        # self.x shape is (N, C, H, W)
-        n_samples = self.x.shape[0]
-        n_times = len(base_months)
-
-        if n_samples == n_times:
-            return base_months
-
-        if n_samples % n_times != 0:
-            raise ValueError(
-                f"Cannot infer sample months: n_samples={n_samples}, n_times={n_times}"
-            )
-
-        repeat_factor = n_samples // n_times
-
-        # Flattening is time-major: (T, R) -> T*R
-        return base_months.repeat_interleave(repeat_factor)
-
-
-    @staticmethod
-    def _transpose_dims_ds_to_da(
-        ds: xr.Dataset,
-        variables: Sequence[str] | None = None,
-    ) -> xr.DataArray:
-        selected = tuple(ds.data_vars) if variables is None else tuple(variables)
-        if not selected:
-            raise ValueError("Dataset contains no data variables")
-        if len(selected) != len(set(selected)) or any(v not in ds.data_vars for v in selected):
-            raise ValueError(f"Invalid xarray variable selection: {selected}")
-        da = ds[list(selected)].to_array()
-
-        required_dims = {
-            'time': ds.earthml.guessed_dims.time,
-            'y': ds.earthml.guessed_dims.latitude,
-            'x': ds.earthml.guessed_dims.longitude,
-        }
-        realization_dim = da.earthml.guessed_dims.realization
-        if set(required_dims.values()) - set(da.dims):
-            raise ValueError(f"Unexpected dims: {da.dims}")
-
-        if realization_dim in da.dims and da.ndim == 5:
-            return da.transpose(
-                "variable",
-                required_dims['time'],
-                realization_dim,
-                required_dims['y'],
-                required_dims['x'],
-            )
-        if realization_dim not in da.dims and da.ndim == 4:
-            return da.transpose(
-                "variable",
-                required_dims['time'],
-                required_dims['y'],
-                required_dims['x'],
-            )
-        raise ValueError(
-            f"Unexpected array dims after to_array(): dims={da.dims}, shape={da.shape}, "
-            f"realization_dim={realization_dim}"
-        )
-
+    # ----------------------------------------------------------
+    # Raw retrieval
+    # ----------------------------------------------------------
 
     def __len__(self) -> int:
-        return len(self.x)
+        return self.n_init_times * self.samples_per_init
+
+    def _assemble_batch(
+        self,
+        indices: Sequence[int],
+        storage: tuple[_ChannelStorage, ...],
+        selection: tuple[_ChannelSelection, ...],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        sample_indices = torch.tensor(
+            _normalize_indices(indices, len(self)),
+            dtype=torch.long,
+        )
+        channel_indices = (
+            range(len(selection))
+            if channels is None
+            else _normalize_indices(channels, len(selection))
+        )
+
+        time_indices = sample_indices // self.samples_per_init
+        realization_indices = sample_indices % self.samples_per_init
+        months = self.months[sample_indices]
+
+        shape = (len(sample_indices), len(channel_indices), *self._spatial_shape)
+        values = torch.empty(shape, dtype=self.dtype)
+        mask = torch.empty(shape, dtype=torch.bool)
+
+        for position, channel_index in enumerate(channel_indices):
+            channel = selection[channel_index]
+            source = storage[channel.storage_index]
+
+            members = (
+                realization_indices
+                if channel.realization is None
+                else torch.full_like(realization_indices, channel.realization)
+            )
+
+            if channel.period is None:
+                field, valid = source.select(
+                    time_indices,
+                    members,
+                    self._spatial_shape,
+                )
+
+                values[:, position] = field
+                mask[:, position] = valid
+            else:
+                # Inactive initialization-period channels have zero values
+                # and false masks, irrespective of fill_nan_value
+                values[:, position].zero_()
+                mask[:, position].zero_()
+
+                active = months == channel.period + 1
+
+                if active.any():
+                    field, valid = source.select(
+                        time_indices[active],
+                        members[active],
+                        self._spatial_shape,
+                    )
+
+                    values[active, position] = field
+                    mask[active, position] = valid
+
+        return values, mask
+
+    def get_raw_input_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self._assemble_batch(
+            indices,
+            self._input_storage,
+            self._input_selection,
+            channels=channels,
+        )
+
+    def get_raw_target_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self._assemble_batch(
+            indices,
+            self._target_storage,
+            self._target_selection,
+            channels=channels,
+        )
+
+    # ----------------------------------------------------------
+    # Model sample and transformations
+    # ----------------------------------------------------------
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        x, y = self.x[idx], self.y[idx]              # shapes: (C,H,W)
-        mx, my = self.x_mask[idx], self.y_mask[idx]
+        x, y, mx, my = self.get_raw_sample(idx)
 
         if self.torch_mask == "target":
             mask = my
@@ -547,16 +747,11 @@ class XarrayDataset(Dataset):
                 input_valid = mx.any(dim=0, keepdim=True)
                 mask = input_valid & my
             else:
-                # TODO implicit broadcasting unhandled
                 mask = mx & my
         else:
             raise ValueError(f"Unsupported torch_mask={self.torch_mask}")
 
-        months = int(self.months[idx].item()) if hasattr(self, "months") else None
-
-        # ----------------------------------------------------------
-        # Normalization
-        # ----------------------------------------------------------
+        months = int(self.months[idx].item())
 
         if self.transform_x is not None:
             input_kwargs = {}
@@ -600,21 +795,25 @@ class XarrayDataset(Dataset):
         x_fill = self.fill_nan_value if self.transform_x is None else 0.0
 
         x = x.masked_fill(~mx, x_fill)
-        y = y.masked_fill(~my, 0.0) # must not contribute to the loss
+        y = y.masked_fill(~my, 0.0)
 
         if self.pass_mask_as_input_extra_channel:
             if self.channel_representation == "realization":
-                # Add one single mask channel (C -> C+1)
                 mask_channel = mx.any(dim=0, keepdim=True).to(dtype=x.dtype)
             else:
-                # Add one extra mask channel per input channel (C -> 2C)
                 mask_channel = mx.to(dtype=x.dtype)
+
             x = torch.cat([x, mask_channel], dim=0)
 
         return x, y, mask, self.months[idx]
 
+# ==========================================================
+# Dataset subsets
+# ==========================================================
 
-class XarraySubset(Dataset):
+class XarraySubset(_RawDataset):
+    """An initialization-aware view of a parent dataset, without data copies"""
+
     def __init__(
         self,
         dataset: XarrayDataset,
@@ -622,13 +821,10 @@ class XarraySubset(Dataset):
         time_indices: Sequence[int],
     ) -> None:
         self.dataset = dataset
-        self.indices = list(sample_indices)
-        self.time_indices = list(time_indices)
+        self.indices = _normalize_indices(sample_indices, len(dataset))
+        self.time_indices = _normalize_indices(time_indices, dataset.n_init_times)
 
-        # Validation
-        expected_samples = (
-            len(self.time_indices) * dataset.samples_per_init
-        )
+        expected_samples = len(self.time_indices) * dataset.samples_per_init
 
         if len(self.indices) != expected_samples:
             raise ValueError(
@@ -639,27 +835,17 @@ class XarraySubset(Dataset):
                 f"(expected {expected_samples})."
             )
 
-        if not self.indices:
-            raise ValueError("XarraySubset cannot be empty.")
-
-        if not self.time_indices:
-            raise ValueError("XarraySubset cannot contain zero initialization times.")
+        if not self.indices or not self.time_indices:
+            raise ValueError("XarraySubset cannot be empty")
 
         input_time_dim = dataset.input_ds.earthml.guessed_dims.time
         target_time_dim = dataset.target_ds.earthml.guessed_dims.time
 
         if input_time_dim is None or target_time_dim is None:
-            raise ValueError("Could not determine input/target time dimension.")
+            raise ValueError("Could not determine input/target time dimension")
 
-        # Subsample selection
-        self.input_ds = dataset.input_ds.isel({
-            input_time_dim: self.time_indices,
-        })
-
-        self.target_ds = dataset.target_ds.isel({
-            target_time_dim: self.time_indices,
-        })
-
+        self.input_ds = dataset.input_ds.isel({input_time_dim: self.time_indices})
+        self.target_ds = dataset.target_ds.isel({target_time_dim: self.time_indices})
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -667,23 +853,38 @@ class XarraySubset(Dataset):
     def __getitem__(self, idx: int):
         return self.dataset[self.indices[idx]]
 
+    def _parent_indices(self, indices: Sequence[int]) -> list[int]:
+        return [self.indices[i] for i in _normalize_indices(indices, len(self))]
 
-    # Expose parent XarrayDataset properties
-    @property
-    def x(self) -> torch.Tensor:
-        return self.dataset.x[self.indices]
+    def get_raw_input_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.dataset.get_raw_input_batch(
+            self._parent_indices(indices),
+            channels=channels,
+        )
+
+    def get_raw_target_batch(
+        self,
+        indices: Sequence[int],
+        *,
+        channels: Sequence[int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.dataset.get_raw_target_batch(
+            self._parent_indices(indices),
+            channels=channels,
+        )
 
     @property
-    def y(self) -> torch.Tensor:
-        return self.dataset.y[self.indices]
+    def x_shape(self) -> tuple[int, ...]:
+        return (len(self), *self.dataset.x_shape[1:])
 
     @property
-    def x_mask(self) -> torch.Tensor:
-        return self.dataset.x_mask[self.indices]
-
-    @property
-    def y_mask(self) -> torch.Tensor:
-        return self.dataset.y_mask[self.indices]
+    def y_shape(self) -> tuple[int, ...]:
+        return (len(self), *self.dataset.y_shape[1:])
 
     @property
     def months(self) -> torch.Tensor:
