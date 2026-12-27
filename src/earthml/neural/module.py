@@ -775,28 +775,6 @@ class EarthMLLightningModule(L.LightningModule):
                 months=months,
             )
 
-        if self.loss_name == "VarNormMaskMSELoss":
-            return self.loss(
-                y_pred=prediction,
-                y_true=target,
-                var_field=var_field,
-                mask=mask,
-            )
-
-        if self.loss_name == "HeteroBiasCorrectionLoss":
-            if model_input is None:
-                raise ValueError(
-                    "HeteroBiasCorrectionLoss requires model_input."
-                )
-
-            return self.loss(
-                y_pred=prediction,
-                y_true=target,
-                x_input=model_input,
-                var_field=var_field,
-                mask=mask,
-            )
-
         raise ValueError(
             f"No loss-call rule is defined for "
             f"{self.loss_name!r}"
