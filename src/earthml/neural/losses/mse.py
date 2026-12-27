@@ -12,10 +12,10 @@ from .utils import masked_mean_var
 
 logger = get_logger(__name__)
 
-
-# -------------------------
+# ==========================================================
 # MaskedMSELoss
-# -------------------------
+# ==========================================================
+
 class MaskedMSELoss(nn.Module):
     """
     MSE loss that respects a boolean mask. Returns sum(sq_err) / (number_of_valid_elements).
@@ -41,10 +41,10 @@ class MaskedMSELoss(nn.Module):
         valid_count = valid_count.clamp_min(self.eps)
         return sq_err.sum() / valid_count
 
-
-# -------------------------
+# ==========================================================
 # GeoMSELoss
-# -------------------------
+# ==========================================================
+
 class GeoMSELoss(nn.Module):
     """
     Spatially weighted MSE loss that ignores boolean mask.
@@ -83,10 +83,10 @@ class GeoMSELoss(nn.Module):
         denom = denom.clamp_min(self.eps)
         return numerator / denom
 
-
-# -------------------------
+# ==========================================================
 # GeoMaskedMSELoss
-# -------------------------
+# ==========================================================
+
 class GeoMaskedMSELoss(nn.Module):
     """
     Spatially weighted MSE loss that respects a boolean mask.
@@ -142,10 +142,105 @@ class GeoMaskedMSELoss(nn.Module):
 
         return numerator / denom
 
+# ==========================================================
+# GeoMaskedHuberLoss
+# ==========================================================
 
-# -------------------------
+class GeoMaskedHuberLoss(nn.Module):
+    """
+    Latitude-weighted Huber loss with validity masking.
+
+    Delta is expressed in normalized target units.
+    """
+
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+        delta: float = 1.0,
+        eps: float = 1e-12,
+        persistent: bool = True,
+    ) -> None:
+        super().__init__()
+
+        if not math.isfinite(delta) or delta <= 0.0:
+            raise ValueError("delta must be finite and positive")
+
+        weights = torch.cos(
+            torch.deg2rad(latitudes)
+        ).clamp_min(0.0)
+
+        self.register_buffer(
+            "weights",
+            weights,
+            persistent=persistent,
+        )
+
+        self.delta = float(delta)
+        self.eps = float(eps)
+
+    def forward(
+        self,
+        y_pred: torch.Tensor,
+        y_true: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+
+        if y_pred.shape != y_true.shape:
+            raise ValueError("y_pred and y_true must have the same shape")
+
+        if y_true.ndim != 4:
+            raise ValueError("Expected tensors with shape (N, C, H, W)")
+
+        mask_b = expand_mask_to(
+            y_true,
+            mask,
+        ).to(
+            device=y_true.device,
+            dtype=torch.bool,
+        )
+
+        # Mask invalid values before computing the error
+        pred = y_pred.masked_fill(~mask_b, 0.0).float()
+        target = y_true.masked_fill(~mask_b, 0.0).float()
+
+        error = F.huber_loss(
+            pred,
+            target,
+            reduction="none",
+            delta=self.delta,
+        )
+
+        # Latitude weights
+        height = y_true.shape[2]
+
+        if self.weights.numel() != height:
+            raise ValueError(
+                f"Latitude weights length "
+                f"{self.weights.numel()} != {height}"
+            )
+
+        weights = self.weights.to(
+            device=error.device,
+            dtype=error.dtype,
+        ).view(1, 1, height, 1)
+
+        weights = weights * mask_b.to(
+            dtype=error.dtype,
+        )
+
+        denominator = weights.sum()
+
+        if denominator.item() <= 0.0:
+            raise ValueError("GeoMaskedHuberLoss: no valid weighted elements")
+
+        return (
+            error * weights
+        ).sum() / denominator.clamp_min(self.eps)
+
+# ==========================================================
 # VarNormMaskMSELoss
-# -------------------------
+# ==========================================================
+
 class VarNormMaskMSELoss(nn.Module):
     """
     MSE normalized by variance with mask support.
@@ -308,10 +403,10 @@ class VarNormMaskMSELoss(nn.Module):
         valid_count = valid_count.clamp_min(self.eps)
         return (sq_err / denom).sum() / valid_count
 
-
-# -------------------------
+# ==========================================================
 # HeteroBiasCorrectionLoss
-# -------------------------
+# ==========================================================
+
 class HeteroBiasCorrectionLoss(nn.Module):
     """
     Loss = VarNormMaskMSELoss + lambda_identity * identity-preserving term.
@@ -386,10 +481,10 @@ class HeteroBiasCorrectionLoss(nn.Module):
         }
         return total_loss
 
-
-# -------------------------
+# ==========================================================
 # GaussianNLLFromLogits
-# -------------------------
+# ==========================================================
+
 class GaussianNLLFromLogits(nn.Module):
     """
     Computes Gaussian NLL from logits (mu, raw_var) with optional mask:
@@ -424,6 +519,9 @@ class GaussianNLLFromLogits(nn.Module):
         valid_count = valid_count.clamp_min(self.eps)
         return nll_elem.sum() / valid_count
 
+# ==========================================================
+# GeoMaskedMSEMultiScaleLoss
+# ==========================================================
 
 class GeoMaskedMSEMultiScaleLoss(nn.Module):
     """
@@ -937,6 +1035,9 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
 
         return total_loss
 
+# ==========================================================
+# SpatialCVaRMSELoss
+# ==========================================================
 
 class SpatialCVaRMSELoss(nn.Module):
     """
@@ -1049,6 +1150,9 @@ class SpatialCVaRMSELoss(nn.Module):
 
         return total_loss
 
+# ==========================================================
+# SpatialDegradationMSELoss
+# ==========================================================
 
 class SpatialDegradationMSELoss(nn.Module):
     """

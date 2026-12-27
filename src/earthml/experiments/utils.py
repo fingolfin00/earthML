@@ -28,6 +28,7 @@ def make_net_kwargs(
     losses_with_latitudes = {
         "GeoMSELoss",
         "GeoMaskedMSELoss",
+        "GeoMaskedHuberLoss",
         "GeoMaskedMSEMultiScaleLoss",
         "SpatialCVaRMSELoss",
         "SpatialDegradationMSELoss",

@@ -754,6 +754,7 @@ class EarthMLLightningModule(L.LightningModule):
         if self.loss_name in {
             "MaskedMSELoss",
             "GeoMaskedMSELoss",
+            "GeoMaskedHuberLoss",
             "GaussianNLLFromLogits",
             "EmpiricalCRPSLoss",
             "SpatialCVaRMSELoss",

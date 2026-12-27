@@ -6,6 +6,8 @@ _LOSSES: dict[str, str] = {
     "MaskedMSELoss"             : "earthml.neural.losses.mse:MaskedMSELoss",
     "GeoMSELoss"                : "earthml.neural.losses.mse:GeoMSELoss",
     "GeoMaskedMSELoss"          : "earthml.neural.losses.mse:GeoMaskedMSELoss",
+    "HuberLoss"                 : "torch.nn:HuberLoss",
+    "GeoMaskedHuberLoss"        : "earthml.neural.losses.mse:GeoMaskedHuberLoss",
     "GeoMaskedMSEMultiScaleLoss": "earthml.neural.losses.mse:GeoMaskedMSEMultiScaleLoss",
     "SpatialCVaRMSELoss"        : "earthml.neural.losses.mse:SpatialCVaRMSELoss",
     "SpatialDegradationMSELoss" : "earthml.neural.losses.mse:SpatialDegradationMSELoss",
