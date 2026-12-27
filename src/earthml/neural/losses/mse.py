@@ -108,7 +108,10 @@ class GeoMSELoss(nn.Module):
         ).square()
 
         # Build latitude weight shape and broadcast
-        lat = self.weights.to(dtype=y_true.dtype, device=y_true.device)
+        lat = self.weights.to(
+            dtype=sq_err.dtype,
+            device=sq_err.device,
+        )
 
         # Assume 4D (N,C,H,W)
         H = y_true.shape[2]
@@ -183,7 +186,10 @@ class GeoMaskedMSELoss(nn.Module):
         sq_err = (pred - target).square()
 
         # Build latitude weight shape and broadcast
-        lat = self.weights.to(dtype=y_true.dtype, device=y_true.device)
+        lat = self.weights.to(
+            dtype=sq_err.dtype,
+            device=sq_err.device,
+        )
 
         # Assume 4D (N,C,H,W)
         H = y_true.shape[2]
@@ -363,11 +369,11 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         if any(kernel_size < 1 for kernel_size in pool_kernel_sizes):
             raise ValueError("All pool kernel sizes must be positive")
 
-        if (
-            pool_stride is not None
-            and pool_stride > min(pool_kernel_sizes)
-        ):
-            raise ValueError("pool_stride cannot exceed the smallest pooling kernel size")
+        if pool_stride is not None:
+            if pool_stride < 1:
+                raise ValueError("pool_stride must be positive or None")
+            if pool_stride > min(pool_kernel_sizes):
+                raise ValueError("pool_stride cannot exceed the smallest pooling kernel size")
 
         for name, value in (
             ("lambda_multiscale", lambda_multiscale),
@@ -381,19 +387,22 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
                 1.0 for _ in pool_kernel_sizes
             )
 
+        if len(scale_weights) != len(pool_kernel_sizes):
+            raise ValueError("scale_weights and pool_kernel_sizes must have the same length")
+
         if any(
             not math.isfinite(weight) or weight < 0.0
             for weight in scale_weights
         ):
             raise ValueError("scale_weights must be finite and non-negative")
 
-        if any(weight < 0 for weight in scale_weights):
-            raise ValueError("scale_weights must be non-negative")
-
         weight_sum = sum(scale_weights)
 
         if weight_sum <= 0:
             raise ValueError("At least one scale weight must be positive")
+
+        if not math.isfinite(eps) or eps <= 0.0:
+            raise ValueError("eps must be finite and positive")
 
         self.pool_kernel_sizes = tuple(
             int(size) for size in pool_kernel_sizes
