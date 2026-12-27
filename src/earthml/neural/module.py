@@ -392,7 +392,6 @@ class EarthMLLightningModule(L.LightningModule):
             prediction=pred,
             target=y,
             mask=mask,
-            model_input=x,
             months=months,
         )
 

@@ -659,12 +659,6 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             dtype=torch.bool,
         )
 
-        try:
-            _ = y_true - x_input
-
-        except RuntimeError as err:
-            raise ValueError("x_input must be broadcastable to y_true") from err
-
         pixel_loss = self.pixel_loss(
             y_pred,
             y_true,
