@@ -79,14 +79,7 @@ def _dataset_shape(
     if dataset is None:
         return None
 
-    if isinstance(dataset, XarraySubset):
-        source = dataset.dataset
-        return (
-            len(dataset),
-            *getattr(source, field).shape[1:],
-        )
-
-    return tuple(getattr(dataset, field).shape)
+    return getattr(dataset, f"{field}_shape")
 
 # ===================
 # Recap table
@@ -591,17 +584,8 @@ def print_normalization_diagnostics(
 
     logger = get_logger()
 
-    # Resolve the original dataset and sample index
-    if isinstance(dataset, XarraySubset):
-        source = dataset.dataset
-        source_index = dataset.indices[sample_index]
-    else:
-        source = dataset
-        source_index = sample_index
-
-    # Raw sample, before applying transformations
-    x_raw = source.x[source_index].clone()
-    y_raw = source.y[source_index].clone()
+    # Raw sample before applying transformations
+    x_raw, y_raw, _, _ = dataset.get_raw_sample(sample_index)
 
     # Transformed sample
     x, y, mask, month = dataset[sample_index]
@@ -659,17 +643,10 @@ def print_month_sampler_diagnostics(
     time_dim = dataset.input_ds.earthml.guessed_dims.time
     times_base = dataset.input_ds[time_dim].values
 
-    realization_dim = dataset.input_ds.earthml.guessed_dims.realization
-
-    if (
-        realization_dim is not None
-        and realization_dim in dataset.input_ds.dims
-        and dataset.channel_representation in {"variable", "init_period"}
-    ):
-        n_realizations = dataset.input_ds.sizes[realization_dim]
-        sample_times = np.repeat(times_base, n_realizations)
-    else:
-        sample_times = times_base
+    sample_times = np.repeat(
+        times_base,
+        dataset.samples_per_init,
+    )
 
     if len(sample_times) != len(dataset):
         raise RuntimeError(
