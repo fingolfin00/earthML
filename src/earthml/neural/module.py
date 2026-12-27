@@ -737,10 +737,9 @@ class EarthMLLightningModule(L.LightningModule):
         prediction: torch.Tensor,
         target: torch.Tensor,
         mask: torch.Tensor | None = None,
-        model_input: torch.Tensor | None = None,
-        var_field: torch.Tensor | None = None,
         months: torch.Tensor | None = None,
     ) -> torch.Tensor:
+
         if self.loss_name in {
             "MSELoss",
             "HuberLoss",
@@ -770,7 +769,6 @@ class EarthMLLightningModule(L.LightningModule):
             return self.loss(
                 y_pred=prediction,
                 y_true=target,
-                x_input=model_input,
                 mask=mask,
                 months=months,
             )

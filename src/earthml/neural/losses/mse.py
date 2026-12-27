@@ -329,8 +329,6 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         scale_weights: tuple[float, ...] | None = None,
         lambda_multiscale: float = 0.1,
         lambda_batch_mean: float = 0.1,
-        lambda_identity: float = 0.1,
-        bias_scale: float = 0.5,
         pool_stride: int | None = None,
         eps: float = 1e-8,
     ) -> None:
@@ -380,8 +378,6 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         self.pool_stride = pool_stride
         self.lambda_multiscale = float(lambda_multiscale)
         self.lambda_batch_mean = float(lambda_batch_mean)
-        self.lambda_identity = float(lambda_identity)
-        self.bias_scale = float(bias_scale)
         self.eps = float(eps)
 
         latitudes = torch.as_tensor(
@@ -646,19 +642,14 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         self,
         y_pred: torch.Tensor,
         y_true: torch.Tensor,
-        x_input: torch.Tensor,
         mask: torch.Tensor | None = None,
         months: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
-            raise ValueError(
-                "y_pred and y_true must have the same shape"
-            )
+            raise ValueError("y_pred and y_true must have the same shape")
 
         if y_pred.ndim != 4:
-            raise ValueError(
-                "Expected tensors with shape (N, C, H, W)"
-            )
+            raise ValueError("Expected tensors with shape (N, C, H, W)")
 
         mask_b = expand_mask_to(
             y_true,
@@ -698,14 +689,10 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             )
 
             if months.ndim != 1:
-                raise ValueError(
-                    "months must be a 1D tensor"
-                )
+                raise ValueError("months must be a 1D tensor")
 
             if months.shape[0] != y_pred.shape[0]:
-                raise ValueError(
-                    "months length must match batch size"
-                )
+                raise ValueError("months length must match batch size")
 
             batch_mean_loss = (
                 self._month_grouped_batch_mean_loss(
@@ -720,73 +707,25 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
 
         weighted_batch_mean_loss = self.lambda_batch_mean * batch_mean_loss
 
-        # Identity-preserving bias-correction term
-        true_bias = y_true - x_input
-        bias_mag = true_bias.abs()
-
-        # High weight where the true correction is small
-        w_identity = torch.exp(
-            -bias_mag / self.bias_scale
-        )
-
-        # Apply validity mask
-        w_identity = (
-            w_identity
-            * mask_b.to(
-                dtype=w_identity.dtype,
-                device=w_identity.device,
-            )
-        )
-
-        _, _, height, _ = y_true.shape
-
-        lat_weights = self.latitude_weights.to(
-            device=y_true.device,
-            dtype=y_true.dtype,
-        ).view(1, 1, height, 1)
-
-        w_identity = (
-            torch.exp(-bias_mag / self.bias_scale)
-            * lat_weights
-            * mask_b.to(dtype=y_true.dtype)
-        )
-
-        identity_loss = (
-            w_identity * (y_pred - x_input).square()
-        ).sum() / w_identity.sum().clamp_min(self.eps)
-
-        weighted_identity_loss = self.lambda_identity * identity_loss
-
         total_loss = (
             pixel_loss
             + weighted_multiscale_loss
             + weighted_batch_mean_loss
-            + weighted_identity_loss
         )
 
         components: dict[str, torch.Tensor] = {
             "pixel_loss": pixel_loss.detach(),
             "multiscale_loss": multiscale_loss.detach(),
             "batch_mean_loss": batch_mean_loss.detach(),
-            "identity_loss": identity_loss.detach(),
-            "weighted_multiscale_loss": (
-                weighted_multiscale_loss.detach()
-            ),
-            "weighted_batch_mean_loss": (
-                weighted_batch_mean_loss.detach()
-            ),
-            "weighted_identity_loss": (
-                weighted_identity_loss.detach()
-            ),
+            "weighted_multiscale_loss": weighted_multiscale_loss.detach(),
+            "weighted_batch_mean_loss": weighted_batch_mean_loss.detach(),
         }
 
         for kernel_size, scale_loss in zip(
             self.pool_kernel_sizes,
             sample_scale_losses, strict=False,
         ):
-            components[
-                f"scale_{kernel_size}_loss"
-            ] = scale_loss.detach()
+            components[f"scale_{kernel_size}_loss"] = scale_loss.detach()
 
         self.loss_components = components
 

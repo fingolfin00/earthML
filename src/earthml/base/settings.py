@@ -428,15 +428,10 @@ class Settings:
             "lambda_degradation": "ld",
             "degradation_fraction": "df",
             "relative_floor_fraction": "rf",
-            "relative_floor_frac": "rf",
             "lambda_multiscale": "lm",
             "lambda_batch_mean": "lb",
-            "lambda_identity": "li",
             "pool_stride": "st",
             "delta": "d",
-            "variance_type": "vt",
-            "min_valid_count": "mvc",
-            "bias_scale": "bscale",
         }
 
         excluded = {"eps"}
