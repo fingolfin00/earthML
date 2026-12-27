@@ -175,19 +175,19 @@ def _core_train(
         ):
             directory.mkdir(exist_ok=True, parents=True)
 
-        # Raise early for SpatialDegradationMSELoss special target requirement
-        if (
-            s.loss_name == "SpatialDegradationMSELoss"
-            and s.target_mode not in {
+        # Validate implicit zero baseline
+        if s.loss_name == "SpatialDegradationMSELoss":
+
+            if s.target_mode not in {
                 "residual",
                 "residual_realization",
                 "anomaly_residual",
                 "anomaly_residual_realization",
-            }
-        ):
-            raise ValueError(
-                "SpatialDegradationMSELoss requires a residual target mode."
-            )
+            }:
+                raise ValueError("SpatialDegradationMSELoss requires a residual target mode")
+
+            if s.normalization_target_mean != 0:
+                raise ValueError("SpatialDegradationMSELoss requires normalization_target_mean=0 when using an implicit zero baseline")
 
         # Tensorboard
         tb_logger = TensorBoardLogger(
