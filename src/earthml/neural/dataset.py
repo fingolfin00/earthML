@@ -315,6 +315,7 @@ class XarrayDataset(_RawDataset):
         sample_target_std: Literal["input", "target"] = "input",
         input_channels: Sequence[ChannelInfo] | None = None,
         target_channels: Sequence[ChannelInfo] | None = None,
+        metadata_only: bool = False,
     ) -> None:
         if not isinstance(input_ds, xr.Dataset) or not isinstance(target_ds, xr.Dataset):
             raise TypeError("input_ds and target_ds must be xarray datasets")
@@ -469,12 +470,26 @@ class XarrayDataset(_RawDataset):
         # Materialize each physical variable once
         # ----------------------------------------------------------
 
+        self.metadata_only = metadata_only
+
+        self._input_storage: tuple[_ChannelStorage, ...] = ()
+        self._target_storage: tuple[_ChannelStorage, ...] = ()
+
+        if self.metadata_only:
+            logger.info(
+                "Metadata-only dataset: x=%s, y=%s",
+                self.x_shape,
+                self.y_shape,
+            )
+            return
+
         self._input_storage = self._materialize_channels(
             input_ds,
             source_x,
             x_layout,
             label="input",
         )
+
         self._target_storage = self._materialize_channels(
             target_ds,
             source_y,
@@ -648,10 +663,14 @@ class XarrayDataset(_RawDataset):
         *,
         channels: Sequence[int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.metadata_only:
+            raise RuntimeError("Cannot retrieve samples from a metadata-only dataset")
+
         sample_indices = torch.tensor(
             _normalize_indices(indices, len(self)),
             dtype=torch.long,
         )
+
         channel_indices = (
             range(len(selection))
             if channels is None
@@ -724,6 +743,7 @@ class XarrayDataset(_RawDataset):
         *,
         channels: Sequence[int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+
         return self._assemble_batch(
             indices,
             self._target_storage,

@@ -604,8 +604,9 @@ def make_leadtime_datasets(
     orography_ds: xr.Dataset | None = None,
     defer_dataset_creation: bool | None = None,
     compute_climatologies: bool = False,
+    materialize_test: bool = True,
 ) -> LeadtimeDatasets:
-    """Construct leadtime datasets using experiment settings."""
+    """Construct leadtime datasets using experiment settings"""
 
     explicit_split = s.split_strategy == "explicit"
 
@@ -674,6 +675,7 @@ def make_leadtime_datasets(
         ),
         defer_dataset_creation=defer_dataset_creation,
         compute_climatologies=compute_climatologies,
+        materialize_test=materialize_test,
     )
 
 
@@ -1040,6 +1042,7 @@ def make_train_test_datasets_for_leadtime(
     defer_dataset_creation: bool = False,
     compute_climatologies: bool = False,
     lead_period_offset: int = 0,
+    materialize_test: bool = True,
 ) -> LeadtimeDatasets:
     source_initialization_times: dict[str, np.ndarray] = {}
 
@@ -1237,7 +1240,7 @@ def make_train_test_datasets_for_leadtime(
         orography_ds=orography_ds,
         input_realization_avg=input_realization_avg,
         interpolate_analysis=interpolate_analysis,
-        materialize=materialize,
+        materialize=materialize and materialize_test,
     )
 
     x_test, y_test = drop_zero_valid_target_samples(
@@ -1266,7 +1269,10 @@ def make_train_test_datasets_for_leadtime(
         test_ds = XarrayDataset(
             x_test,
             y_test,
-            **dataset_kwargs,
+            **(
+                dataset_kwargs
+                | {"metadata_only": not materialize_test}
+            ),
         )
 
     return {

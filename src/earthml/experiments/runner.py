@@ -38,6 +38,7 @@ def run_experiments(
     process: Callable[..., None],
     compute_climatologies: bool = False,
     task_keys: TaskSelection | None = None,
+    materialize_test: bool = True,
 ) -> None:
     """Prepare datasets once per leadtime and dispatch pending subexperiments.
 
@@ -55,9 +56,17 @@ def run_experiments(
         torch.set_float32_matmul_precision("high")
 
     dataset_kwargs = dataset_kwargs_from_settings(s)
+
+    test_dataset_kwargs = {
+        **dataset_kwargs,
+        "metadata_only": not materialize_test,
+    }
+
     neural_members = experiment_members(s)
     specs = list(experiment_specs(s))
+
     validate_task_selection(specs, neural_members, task_keys)
+
     total_exps = len(specs)
 
     for lt, group in groupby(enumerate(specs, start=1), key=lambda item: item[1].leadtime):
@@ -120,6 +129,7 @@ def run_experiments(
                 orography_ds=orography_ds,
                 defer_dataset_creation=defer_dataset_creation,
                 compute_climatologies=compute_climatologies,
+                materialize_test=materialize_test,
             )
 
             for exp_number, spec, members in pending_experiments:
@@ -142,10 +152,7 @@ def run_experiments(
                     ):
                         raise TypeError("Expected raw validation xarray pair")
 
-                    # Select/filter each region only once per leadtime. The
-                    # resulting datasets remain lazy views backed by the common
-                    # leadtime datasets. Region-specific valid-sample filtering
-                    # preserves the behavior of the previous region-first path.
+                    # Select/filter each region only once per leadtime
                     if regional_name not in regional_views:
                         regional_train_pair = select_region_pair(
                             train_pair,
@@ -207,6 +214,7 @@ def run_experiments(
                             regional_x_clim,
                             regional_y_clim,
                         )
+
                     else:
                         (
                             regional_train_pair,
@@ -222,11 +230,13 @@ def run_experiments(
                             regional_train_pair["y"],
                             **dataset_kwargs,
                         )
+
                         test_dataset = XarrayDataset(
                             regional_test_pair["x"],
                             regional_test_pair["y"],
-                            **dataset_kwargs,
+                            **test_dataset_kwargs,
                         )
+
                         val_dataset = (
                             XarrayDataset(
                                 regional_val_pair["x"],
@@ -248,11 +258,12 @@ def run_experiments(
                             month,
                             dataset_kwargs=dataset_kwargs,
                         )
+
                         test_dataset = make_init_month_dataset(
                             regional_test_pair["x"],
                             regional_test_pair["y"],
                             month,
-                            dataset_kwargs=dataset_kwargs,
+                            dataset_kwargs=test_dataset_kwargs,
                         )
 
                         val_dataset = None

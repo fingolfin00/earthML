@@ -486,7 +486,7 @@ def get_normalized_baseline(
                 delta.transpose(time_dim, lat_dim, lon_dim).values
             ).copy()
 
-            result = torch.as_tensor(values, dtype=raw_target.dtype)
+            result = torch.as_tensor(values, dtype=dataset.dtype)
             result = result[:, None, :, :].repeat_interleave(n_per_init, dim=0)
             result = result.expand(-1, n_channels, -1, -1)
 
@@ -496,7 +496,7 @@ def get_normalized_baseline(
             ).copy()
 
             n_realizations = values.shape[1]
-            result = torch.as_tensor(values, dtype=raw_target.dtype)
+            result = torch.as_tensor(values, dtype=dataset.dtype)
 
             if n_realizations == n_per_init and n_channels == 1:
                 # Time-major samples: (T,R,H,W) -> (T*R,1,H,W)
@@ -514,14 +514,14 @@ def get_normalized_baseline(
                 raise ValueError(
                     "Cannot align climatology realizations with target: "
                     f"climatology={tuple(result.shape)}, "
-                    f"target={tuple(raw_target.shape)}, "
+                    f"target={target_shape}, "
                     f"samples_per_init={n_per_init}"
                 )
 
-        if result.shape != raw_target.shape:
+        if result.shape != target_shape:
             raise ValueError(
                 "Climatology/target shape mismatch: "
-                f"{tuple(result.shape)} != {tuple(raw_target.shape)}"
+                f"{tuple(result.shape)} != {target_shape}"
             )
         return result
 
@@ -540,7 +540,7 @@ def get_normalized_baseline(
         baseline_raw = (
             -climatology_difference()
             if climatological
-            else torch.zeros_like(raw_target)
+            else torch.zeros(target_shape, dtype=dataset.dtype)
         )
 
     elif s.target_mode == "anomaly":
@@ -556,7 +556,7 @@ def get_normalized_baseline(
         "anomaly_residual_realization",
     }:
         baseline_raw = (
-            torch.zeros_like(raw_target)
+            torch.zeros(target_shape, dtype=dataset.dtype)
             if climatological
             else climatology_difference()
         )
@@ -570,10 +570,10 @@ def get_normalized_baseline(
         **target_sample_kwargs,
     )
 
-    if baseline_norm.shape != raw_target.shape:
+    if baseline_norm.shape != target_shape:
         raise ValueError(
             "Normalized baseline/target shape mismatch: "
-            f"{tuple(baseline_norm.shape)} != {tuple(raw_target.shape)}"
+            f"{tuple(baseline_norm.shape)} != {target_shape}"
         )
 
     return baseline_norm.detach().float().cpu()

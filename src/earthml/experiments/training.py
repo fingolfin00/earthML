@@ -115,12 +115,14 @@ def train(
                 s,
                 task_keys=task_keys,
                 is_complete=lambda name, member: (
-                    not execution.force_retrain and training_is_complete(s, name, member)
+                    not execution.force_retrain
+                    and training_is_complete(s, name, member)
                 ),
                 process=partial(
                     _core_train,
                     execution=execution,
                 ),
+                materialize_test=False,
             )
 
 
