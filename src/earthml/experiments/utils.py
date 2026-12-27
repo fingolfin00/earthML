@@ -83,9 +83,9 @@ def make_net_kwargs(
     # Torch model init
     # ----------------------------------------------------------
 
-    # Set input channels
-    n_channels = train_dataset.x.shape[1]
-    n_classes = train_dataset.y.shape[1] # TODO not sure this works if realization_as_channel is True
+    # Set model input and output channels
+    n_channels = len(train_dataset.input_channels)
+    n_classes = len(train_dataset.target_channels)
 
     # Initialize model args with defaults that will be overwritten by s.extra_net_kwargs
     longitude_padding = "circular" if region_name=="World" else "replicate"
