@@ -796,6 +796,182 @@ def spatial_patch_mse(
     return spatial_mse, valid_spatial_patches
 
 
+def spatial_tail_mean(
+    patch_values: torch.Tensor,
+    valid_patches: torch.Tensor,
+    *,
+    fraction: float,
+    patch_reduction: Literal["batch", "sample", "joint"] = "batch",
+    positive_only: bool = False,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    """
+    Compute the mean of the largest fraction of valid patch values.
+
+    patch_reduction:
+        batch:
+            Select patches from a batch-aggregated spatial field.
+
+        sample:
+            Select patches independently for each sample and
+            average the resulting sample-wise tail means.
+
+        joint:
+            Select patches across all sample-patch combinations.
+
+    positive_only:
+        Clamp selected values to zero before computing the mean.
+        Useful for degradation penalties.
+
+    Returns:
+        tail_mean
+        tail_locations
+        tail_values (before positive clipping)
+    """
+
+    if not 0.0 < fraction <= 1.0:
+        raise ValueError("fraction must be in (0, 1]")
+
+    if patch_reduction not in {"batch", "sample", "joint"}:
+        raise ValueError(
+            f"Unsupported patch_reduction={patch_reduction!r}"
+        )
+
+    if patch_values.shape != valid_patches.shape:
+        raise ValueError(
+            "patch_values and valid_patches must have "
+            "the same shape"
+        )
+
+    expected_ndim = (
+        2 if patch_reduction == "batch" else 3
+    )
+
+    if patch_values.ndim != expected_ndim:
+        raise ValueError(
+            f"Expected {expected_ndim} dimensions for "
+            f"patch_reduction={patch_reduction!r}"
+        )
+
+    # ----------------------------------------------------------
+    # Select the largest valid patch values
+    # ----------------------------------------------------------
+
+    def select_tail(
+        values: torch.Tensor,
+        valid: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+
+        valid_values = values[valid]
+
+        num_worst = max(
+            1,
+            math.ceil(
+                fraction * valid_values.numel()
+            ),
+        )
+
+        tail_values, tail_indices = torch.topk(
+            valid_values,
+            k=num_worst,
+        )
+
+        valid_locations = torch.nonzero(
+            valid,
+            as_tuple=False,
+        )
+
+        tail_locations = valid_locations[
+            tail_indices
+        ]
+
+        return tail_values, tail_locations
+
+    def reduce_tail(
+        values: torch.Tensor,
+    ) -> torch.Tensor:
+
+        if positive_only:
+            values = values.clamp_min(0.0)
+
+        return values.mean()
+
+    # ----------------------------------------------------------
+    # Batch and joint tail selection
+    # ----------------------------------------------------------
+
+    if patch_reduction in {"batch", "joint"}:
+
+        if not torch.any(valid_patches):
+            raise ValueError("No valid spatial patches.")
+
+        tail_values, tail_locations = select_tail(
+            patch_values,
+            valid_patches,
+        )
+
+        return (
+            reduce_tail(tail_values),
+            tail_locations,
+            tail_values,
+        )
+
+    # ----------------------------------------------------------
+    # Sample-wise tail selection
+    # ----------------------------------------------------------
+
+    sample_losses = []
+    sample_locations = []
+    sample_tail_values = []
+
+    for sample_idx in range(patch_values.shape[0]):
+
+        values = patch_values[sample_idx]
+        valid = valid_patches[sample_idx]
+
+        if not torch.any(valid):
+            continue
+
+        tail_values, tail_locations = select_tail(
+            values,
+            valid,
+        )
+
+        sample_indices = torch.full(
+            (tail_locations.shape[0], 1),
+            sample_idx,
+            device=tail_locations.device,
+            dtype=tail_locations.dtype,
+        )
+
+        tail_locations = torch.cat(
+            (
+                sample_indices,
+                tail_locations,
+            ),
+            dim=1,
+        )
+
+        sample_losses.append(
+            reduce_tail(tail_values)
+        )
+
+        sample_locations.append(tail_locations)
+        sample_tail_values.append(tail_values)
+
+    if not sample_losses:
+        raise ValueError("No valid spatial patches.")
+
+    return (
+        torch.stack(sample_losses).mean(),
+        torch.cat(sample_locations, dim=0),
+        torch.cat(sample_tail_values, dim=0),
+    )
+
+
 def spatial_cvar_mse(
     y_pred: torch.Tensor,
     y_true: torch.Tensor,
@@ -815,25 +991,14 @@ def spatial_cvar_mse(
 ]:
     """
     Compute the mean MSE of the worst fraction of spatial patches.
-
-    batch:
-        Select worst patches after averaging over samples.
-
-    sample:
-        Select worst patches independently for each sample
-        and average the resulting sample-wise tail losses.
-
-    joint:
-        Select worst sample-patch combinations across
-        the entire batch.
     """
 
-    if not 0.0 < cvar_fraction <= 1.0:
+    if y_pred.shape != y_true.shape:
         raise ValueError(
-            "cvar_fraction must be in (0, 1]"
+            "y_pred and y_true must have the same shape"
         )
 
-    patch_mse, valid_spatial_patches = spatial_patch_mse(
+    patch_mse, valid_patches = spatial_patch_mse(
         y_pred.float() - y_true.float(),
         mask,
         patch_size=patch_size,
@@ -843,129 +1008,21 @@ def spatial_cvar_mse(
         min_valid_fraction=min_valid_fraction,
     )
 
-    # ----------------------------------------------------------
-    # Batch and joint tail selection
-    # ----------------------------------------------------------
-
-    if patch_reduction in {"batch", "joint"}:
-
-        patch_losses = patch_mse[
-            valid_spatial_patches
-        ]
-
-        if patch_losses.numel() == 0:
-            raise ValueError("No valid spatial patches.")
-
-        num_worst = max(
-            1,
-            math.ceil(
-                cvar_fraction * patch_losses.numel()
-            ),
+    cvar_loss, worst_locations, worst_losses = (
+        spatial_tail_mean(
+            patch_mse,
+            valid_patches,
+            fraction=cvar_fraction,
+            patch_reduction=patch_reduction,
         )
-
-        worst_patch_losses, worst_indices = torch.topk(
-            patch_losses,
-            k=num_worst,
-        )
-
-        valid_locations = torch.nonzero(
-            valid_spatial_patches,
-            as_tuple=False,
-        )
-
-        worst_patch_locations = valid_locations[
-            worst_indices
-        ]
-
-        cvar_loss = worst_patch_losses.mean()
-
-    # ----------------------------------------------------------
-    # Sample-wise tail selection
-    # ----------------------------------------------------------
-
-    else:
-        sample_losses = []
-        sample_locations = []
-        sample_patch_losses = []
-
-        for sample_idx in range(patch_mse.shape[0]):
-
-            sample_mse = patch_mse[sample_idx]
-            sample_valid = valid_spatial_patches[sample_idx]
-
-            patch_losses = sample_mse[sample_valid]
-
-            if patch_losses.numel() == 0:
-                continue
-
-            num_worst = max(
-                1,
-                math.ceil(
-                    cvar_fraction * patch_losses.numel()
-                ),
-            )
-
-            worst_losses, worst_indices = torch.topk(
-                patch_losses,
-                k=num_worst,
-            )
-
-            valid_locations = torch.nonzero(
-                sample_valid,
-                as_tuple=False,
-            )
-
-            worst_locations = valid_locations[
-                worst_indices
-            ]
-
-            # Include sample index in patch coordinates
-            sample_indices = torch.full(
-                (worst_locations.shape[0], 1),
-                sample_idx,
-                device=worst_locations.device,
-                dtype=worst_locations.dtype,
-            )
-
-            worst_locations = torch.cat(
-                (
-                    sample_indices,
-                    worst_locations,
-                ),
-                dim=1,
-            )
-
-            sample_losses.append(
-                worst_losses.mean()
-            )
-
-            sample_locations.append(worst_locations)
-            sample_patch_losses.append(worst_losses)
-
-        if not sample_losses:
-            raise ValueError("No valid spatial patches.")
-
-        cvar_loss = torch.stack(
-            sample_losses
-        ).mean()
-
-        worst_patch_locations = torch.cat(
-            sample_locations,
-            dim=0,
-        )
-
-        worst_patch_losses = torch.cat(
-            sample_patch_losses,
-            dim=0,
-        )
+    )
 
     return (
         cvar_loss,
-        worst_patch_locations,
-        worst_patch_losses,
+        worst_locations,
+        worst_losses,
         patch_mse,
     )
-
 
 # ==========================================================
 # Stateful TorchMetric base classes

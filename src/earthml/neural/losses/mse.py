@@ -10,6 +10,7 @@ from ..metrics import (
     expand_mask_to,
     spatial_cvar_mse,
     spatial_patch_mse,
+    spatial_tail_mean,
 )
 
 logger = get_logger(__name__)
@@ -958,70 +959,52 @@ class SpatialCVaRMSELoss(nn.Module):
 class SpatialDegradationMSELoss(nn.Module):
     """
     Latitude-weighted global MSE plus a penalty on the worst
-    relative spatial degradations with respect to a configurable baseline prediction.
+    relative spatial degradations with respect to a baseline.
 
-    When baseline_pred is omitted, a zero-output baseline is used.
-    For an anomaly-residual target, this represents the deterministic
-    climatological correction. For a full residual target, it represents
-    the original raw forecast, provided physical zero maps to zero in the
-    normalized target space.
-
-    The spatial field is divided into non-overlapping patches.
-
-    This loss assumes that predicting zero corresponds to applying
-    no correction to the baseline forecast. It is therefore intended
-    for residual correction targets.
-
-    For each geographical patch:
-
-        relative_degradation =
-            (model_patch_mse - baseline_patch_mse)
-            / baseline_scale
-
-    The worst fraction of patches according to relative degradation
-    is selected, and only positive degradation within that tail is penalized.
-
-    Baseline_pred must represent the baseline prediction in exactly
-    the same target space as y_pred and y_true.
-
-    Examples in physical target space:
-
-        residual target:
-            raw-forecast baseline_pred = 0
-
-        anomaly-residual target:
-            climatology baseline_pred = 0
-            raw-forecast baseline_pred = -residual_climatology
-
-    If the target is normalized, baseline_pred must be normalized
-    using the same target normalizer.
-
-    Final loss:
+    Loss:
 
         global_geo_mse
-            + lambda_degradation
-            * worst_relative_degradation_loss
+        + lambda_degradation * degradation_loss
 
-    Args:
-        latitudes:
-            Latitude coordinate with shape (H,).
+    Relative degradation:
 
-        patch_size:
-            Spatial patch size in grid cells.
+        (model_patch_mse - baseline_patch_mse)
+        / baseline_scale
 
-        lambda_degradation:
-            Weight applied to the relative degradation penalty.
+    Only positive degradation within the selected tail
+    contributes to the penalty.
 
-        degradation_fraction:
-            Fraction of spatial patches included in the worst-degradation tail.
-            For example, 0.2 means the worst 20% of patches.
+    When baseline_pred is omitted, a zero-output baseline
+    is used.
 
-        relative_floor_fraction:
-            Minimum denominator used for relative degradation,
-            expressed as a fraction of mean baseline patch MSE.
+    For residual targets, this represents the original
+    dynamical forecast.
 
-        eps:
-            Numerical stability constant.
+    For anomaly-residual targets, this represents the
+    climatologically corrected forecast.
+
+    Both interpretations require physical zero to map to
+    zero in normalized target space.
+
+    patch_reduction:
+        batch:
+            Select worst geographical patches after
+            averaging over samples.
+
+        sample:
+            Select worst patches independently for each
+            sample.
+
+        joint:
+            Select worst sample-patch combinations across
+            the entire batch.
+
+    min_valid_fraction:
+        Minimum valid fraction of the nominal patch area.
+
+    relative_floor_fraction:
+        Minimum relative degradation denominator, expressed
+        as a fraction of the mean valid baseline patch MSE.
     """
 
     def __init__(
@@ -1031,50 +1014,64 @@ class SpatialDegradationMSELoss(nn.Module):
         lambda_degradation: float = 0.5,
         degradation_fraction: float = 0.2,
         relative_floor_fraction: float = 0.05,
+        patch_reduction: Literal["batch", "sample", "joint"] = "batch",
+        min_valid_fraction: float = 0.25,
         eps: float = 1e-8,
     ) -> None:
         super().__init__()
 
         if patch_size < 1:
-            raise ValueError(
-                "patch_size must be positive"
-            )
+            raise ValueError("patch_size must be positive")
 
-        if lambda_degradation < 0:
-            raise ValueError(
-                "lambda_degradation must be non-negative"
-            )
+        if (
+            not math.isfinite(lambda_degradation)
+            or lambda_degradation < 0.0
+        ):
+            raise ValueError("lambda_degradation must be finite and non-negative")
 
         if not 0.0 < degradation_fraction <= 1.0:
-            raise ValueError(
-                "degradation_fraction must be in (0, 1]"
-            )
+            raise ValueError("degradation_fraction must be in (0, 1]")
 
-        if relative_floor_fraction < 0:
-            raise ValueError(
-                "relative_floor_fraction must be non-negative"
-            )
+        if (
+            not math.isfinite(relative_floor_fraction)
+            or relative_floor_fraction < 0.0
+        ):
+            raise ValueError("relative_floor_fraction must be finite and non-negative")
+
+        if patch_reduction not in {"batch", "sample", "joint"}:
+            raise ValueError(f"Unsupported patch_reduction={patch_reduction!r}")
+
+        if not 0.0 <= min_valid_fraction <= 1.0:
+            raise ValueError("min_valid_fraction must be in [0, 1]")
+
+        if not math.isfinite(eps) or eps <= 0.0:
+            raise ValueError("eps must be finite and positive")
 
         self.patch_size = int(patch_size)
-        self.lambda_degradation = float(
-            lambda_degradation
-        )
-        self.degradation_fraction = float(
-            degradation_fraction
-        )
-        self.relative_floor_fraction = float(
-            relative_floor_fraction
-        )
+        self.lambda_degradation = float(lambda_degradation)
+        self.degradation_fraction = float(degradation_fraction)
+        self.relative_floor_fraction = float(relative_floor_fraction)
+        self.patch_reduction = patch_reduction
+        self.min_valid_fraction = float(min_valid_fraction)
         self.eps = float(eps)
+
+        latitudes = torch.as_tensor(
+            latitudes,
+            dtype=torch.float32,
+        )
+
+        self.register_buffer(
+            "latitudes",
+            latitudes,
+            persistent=False,
+        )
 
         self.global_loss = GeoMaskedMSELoss(
             latitudes=latitudes,
             eps=eps,
         )
 
-        self.loss_components: (
-            dict[str, torch.Tensor] | None
-        ) = None
+        self.loss_components: dict[str, torch.Tensor] | None = None
 
     def forward(
         self,
@@ -1083,38 +1080,12 @@ class SpatialDegradationMSELoss(nn.Module):
         mask: torch.Tensor | None = None,
         baseline_pred: torch.Tensor | None = None,
     ) -> torch.Tensor:
+
         if y_pred.shape != y_true.shape:
-            raise ValueError(
-                "Prediction/target shape mismatch: "
-                f"{y_pred.shape} != {y_true.shape}"
-            )
+            raise ValueError("y_pred and y_true must have the same shape")
 
         if y_pred.ndim != 4:
-            raise ValueError(
-                "Expected tensors with shape "
-                "(batch, channel, latitude, longitude)"
-            )
-
-        if baseline_pred is None:
-            baseline_pred = torch.zeros_like(y_true)
-        else:
-            baseline_pred = baseline_pred.to(
-                device=y_true.device,
-                dtype=y_true.dtype,
-            )
-
-            try:
-                baseline_pred = torch.broadcast_to(
-                    baseline_pred,
-                    y_true.shape,
-                )
-            except RuntimeError as exc:
-                raise ValueError(
-                    "baseline_pred must be broadcastable to y_true: "
-                    f"{baseline_pred.shape} versus {y_true.shape}"
-                ) from exc
-
-            baseline_pred = baseline_pred.detach()
+            raise ValueError("Expected tensors with shape (N, C, H, W)")
 
         mask_b = expand_mask_to(
             y_true,
@@ -1124,11 +1095,12 @@ class SpatialDegradationMSELoss(nn.Module):
             dtype=torch.bool,
         )
 
-        valid_values = (
-            torch.isfinite(y_true)
-            & torch.isfinite(baseline_pred)
-        )
-        mask_b = mask_b & valid_values
+        y_pred = y_pred.float().masked_fill(~mask_b, 0.0)
+        y_true = y_true.float().masked_fill(~mask_b, 0.0)
+
+        # ----------------------------------------------------------
+        # Global geographical MSE
+        # ----------------------------------------------------------
 
         global_loss = self.global_loss(
             y_pred,
@@ -1136,83 +1108,150 @@ class SpatialDegradationMSELoss(nn.Module):
             mask=mask_b,
         )
 
-        model_error = y_pred - y_true
-        baseline_error = baseline_pred - y_true
+        zero = global_loss.new_zeros(())
 
-        model_patch_mse, model_valid = spatial_patch_mse(
-            model_error,
-            mask_b,
+        # ----------------------------------------------------------
+        # Skip inactive degradation penalty
+        # ----------------------------------------------------------
+
+        if self.lambda_degradation == 0.0:
+
+            self.loss_components = {
+                "global_loss": global_loss.detach(),
+                "degradation_loss": zero,
+                "weighted_degradation_loss": zero,
+                "loss_ratio": zero,
+            }
+
+            return global_loss
+
+        # ----------------------------------------------------------
+        # Baseline prediction
+        # ----------------------------------------------------------
+
+        if baseline_pred is None:
+            baseline_pred = torch.zeros_like(y_true)
+
+        else:
+            baseline_pred = baseline_pred.detach().to(
+                device=y_true.device,
+                dtype=y_true.dtype,
+            )
+
+            try:
+                baseline_pred = torch.broadcast_to(
+                    baseline_pred,
+                    y_true.shape,
+                )
+
+            except RuntimeError as exc:
+                raise ValueError("baseline_pred must be broadcastable to y_true") from exc
+
+        # The baseline may not be valid everywhere.
+        # Restrict only the patch comparison to common coverage.
+
+        patch_mask = (
+            mask_b
+            & torch.isfinite(y_true)
+            & torch.isfinite(baseline_pred)
+        )
+
+        baseline_pred = baseline_pred.masked_fill(
+            ~patch_mask,
+            0.0,
+        )
+
+        # ----------------------------------------------------------
+        # Spatial patch MSE
+        # ----------------------------------------------------------
+
+        patch_kwargs = dict(
             patch_size=self.patch_size,
             eps=self.eps,
+            latitudes=self.latitudes,
+            patch_reduction=self.patch_reduction,
+            min_valid_fraction=self.min_valid_fraction,
+        )
+
+        model_patch_mse, model_valid = spatial_patch_mse(
+            y_pred - y_true,
+            patch_mask,
+            **patch_kwargs,
         )
 
         baseline_patch_mse, baseline_valid = spatial_patch_mse(
-            baseline_error,
-            mask_b,
-            patch_size=self.patch_size,
-            eps=self.eps,
+            baseline_pred - y_true,
+            patch_mask,
+            **patch_kwargs,
         )
 
         valid_patches = model_valid & baseline_valid
 
         if not torch.any(valid_patches):
-            raise ValueError(
-                "SpatialDegradationMSELoss found no valid patches"
-            )
+            raise ValueError("SpatialDegradationMSELoss found no valid patches")
 
-        valid_model_mse = model_patch_mse[valid_patches]
-        valid_baseline_mse = baseline_patch_mse[valid_patches]
+        valid_model_mse = model_patch_mse[
+            valid_patches
+        ]
 
-        mean_baseline_patch_mse = valid_baseline_mse.mean()
+        valid_baseline_mse = baseline_patch_mse[
+            valid_patches
+        ]
+
+        # ----------------------------------------------------------
+        # Relative degradation
+        # ----------------------------------------------------------
+
+        mean_baseline_patch_mse = (
+            valid_baseline_mse.mean()
+        )
 
         baseline_floor = (
             self.relative_floor_fraction
             * mean_baseline_patch_mse
         ).clamp_min(self.eps)
 
-        baseline_scale = torch.clamp(
-            baseline_patch_mse,
-            min=baseline_floor,
+        baseline_scale = baseline_patch_mse.clamp_min(
+            baseline_floor
         )
 
         relative_degradation = (
             model_patch_mse - baseline_patch_mse
         ) / baseline_scale
 
-        valid_degradation = relative_degradation[
-            valid_patches
-        ]
+        # ----------------------------------------------------------
+        # Worst relative degradation
+        # ----------------------------------------------------------
 
-        number_of_tail_patches = max(
-            1,
-            math.ceil(
-                self.degradation_fraction
-                * valid_degradation.numel()
-            ),
+        degradation_loss, _, _ = spatial_tail_mean(
+            relative_degradation,
+            valid_patches,
+            fraction=self.degradation_fraction,
+            patch_reduction=self.patch_reduction,
+            positive_only=True,
         )
-
-        degradation_tail = torch.topk(
-            valid_degradation,
-            k=number_of_tail_patches,
-        ).values
-
-        positive_degradation_tail = torch.clamp(
-            degradation_tail,
-            min=0.0,
-        )
-
-        degradation_loss = positive_degradation_tail.mean()
 
         weighted_degradation_loss = (
-            self.lambda_degradation
-            * degradation_loss
+            self.lambda_degradation * degradation_loss
         )
 
-        total_loss = global_loss + weighted_degradation_loss
+        # ----------------------------------------------------------
+        # Total loss
+        # ----------------------------------------------------------
+
+        total_loss = (
+            global_loss
+            + weighted_degradation_loss
+        )
+
+        # ----------------------------------------------------------
+        # Diagnostics
+        # ----------------------------------------------------------
 
         degraded_patches = (
-            relative_degradation > 0
-        ) & valid_patches
+            (relative_degradation > 0.0)
+            & valid_patches
+        )
 
         degraded_patch_fraction = (
             degraded_patches.sum()
