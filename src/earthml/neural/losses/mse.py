@@ -335,19 +335,20 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         super().__init__()
 
         if not pool_kernel_sizes:
-            raise ValueError(
-                "pool_kernel_sizes must contain at least one scale"
-            )
+            raise ValueError("pool_kernel_sizes must contain at least one scale")
 
         if any(kernel_size < 1 for kernel_size in pool_kernel_sizes):
-            raise ValueError(
-                "All pool kernel sizes must be positive"
-            )
+            raise ValueError("All pool kernel sizes must be positive")
 
         if pool_stride is not None and pool_stride < 1:
-            raise ValueError(
-                "pool_stride must be positive or None"
-            )
+            raise ValueError("pool_stride must be positive or None")
+
+        for name, value in (
+            ("lambda_multiscale", lambda_multiscale),
+            ("lambda_batch_mean", lambda_batch_mean),
+        ):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
 
         if scale_weights is None:
             scale_weights = tuple(
@@ -355,22 +356,15 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             )
 
         if len(scale_weights) != len(pool_kernel_sizes):
-            raise ValueError(
-                "scale_weights and pool_kernel_sizes must have "
-                "the same length"
-            )
+            raise ValueError("scale_weights and pool_kernel_sizes must have the same length")
 
         if any(weight < 0 for weight in scale_weights):
-            raise ValueError(
-                "scale_weights must be non-negative"
-            )
+            raise ValueError("scale_weights must be non-negative")
 
         weight_sum = sum(scale_weights)
 
         if weight_sum <= 0:
-            raise ValueError(
-                "At least one scale weight must be positive"
-            )
+            raise ValueError("At least one scale weight must be positive")
 
         self.pool_kernel_sizes = tuple(
             int(size) for size in pool_kernel_sizes
@@ -387,7 +381,9 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
 
         self.register_buffer(
             "latitude_weights",
-            torch.cos(torch.deg2rad(latitudes)),
+            torch.cos(
+                torch.deg2rad(latitudes)
+            ).clamp_min(0.0),
         )
 
         normalized_scale_weights = torch.tensor(
@@ -517,28 +513,85 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         kernel_size: int,
     ) -> torch.Tensor:
         """
-        Penalize pooled signed error for one spatial scale.
+        Penalize geographically weighted pooled signed errors.
+
+        Each pooling window contributes proportionally to its
+        total valid geographical area.
         """
-        pooled_error, pooled_valid_fraction = self._masked_pool(
+
+        error = error.float()
+
+        mask = expand_mask_to(
             error,
             mask,
-            kernel_size=kernel_size,
+        ).to(
+            device=error.device,
+            dtype=torch.bool,
         )
 
-        _, _, height, width = error.shape
+        _, _, height, _ = error.shape
 
-        pooled_geo_weights = self._pool_geo_weights(
-            height=height,
-            width=width,
+        if self.latitude_weights.numel() != height:
+            raise ValueError(
+                f"Latitude count {self.latitude_weights.numel()} "
+                f"does not match tensor height {height}"
+            )
+
+        lat_weights = self.latitude_weights.to(
             device=error.device,
             dtype=error.dtype,
-            kernel_size=kernel_size,
+        ).view(1, 1, height, 1)
+
+        # Valid geographical weights
+        weights = (
+            lat_weights
+            * mask.to(dtype=error.dtype)
         )
 
-        weights = pooled_geo_weights * pooled_valid_fraction
+        # Remove invalid values before multiplication
+        error = error.masked_fill(
+            ~mask,
+            0.0,
+        )
 
-        numerator = (pooled_error.square() * weights).sum()
-        denominator = weights.sum().clamp_min(self.eps)
+        stride = self._stride_for_scale(
+            kernel_size,
+        )
+
+        pool_kwargs = dict(
+            kernel_size=kernel_size,
+            stride=stride,
+            ceil_mode=True,
+            count_include_pad=False,
+            divisor_override=1,
+        )
+
+        # Geographically weighted error sum in each window
+        pooled_error_sum = F.avg_pool2d(
+            error * weights,
+            **pool_kwargs,
+        )
+
+        # Total valid geographical weight in each window
+        pooled_weights = F.avg_pool2d(
+            weights,
+            **pool_kwargs,
+        )
+
+        pooled_error = (
+            pooled_error_sum
+            / pooled_weights.clamp_min(self.eps)
+        )
+
+        numerator = (
+            pooled_error.square()
+            * pooled_weights
+        ).sum()
+
+        denominator = (
+            pooled_weights.sum()
+            .clamp_min(self.eps)
+        )
 
         return numerator / denominator
 
@@ -577,26 +630,36 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Compute the masked mean signed error across the batch.
+        Compute the masked mean signed error across samples.
         """
-        mask_f = mask.to(
-            device=y_pred.device,
-            dtype=y_pred.dtype,
+
+        error = (
+            y_pred.float()
+            - y_true.float()
         )
 
-        error = y_pred - y_true
+        mask = expand_mask_to(
+            error,
+            mask,
+        ).to(
+            device=error.device,
+            dtype=torch.bool,
+        )
 
-        valid_count = mask_f.sum(
+        error = error.masked_fill(
+            ~mask,
+            0.0,
+        )
+
+        valid_count = mask.sum(
             dim=0,
             keepdim=True,
         )
 
-        mean_error = (
-            error * mask_f
-        ).sum(
+        mean_error = error.sum(
             dim=0,
             keepdim=True,
-        ) / valid_count.clamp_min(1.0)
+        ) / valid_count.clamp_min(1)
 
         mean_mask = valid_count > 0
 
@@ -645,11 +708,16 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
         mask: torch.Tensor | None = None,
         months: torch.Tensor | None = None,
     ) -> torch.Tensor:
+
         if y_pred.shape != y_true.shape:
-            raise ValueError("y_pred and y_true must have the same shape")
+            raise ValueError(
+                "y_pred and y_true must have the same shape"
+            )
 
         if y_pred.ndim != 4:
-            raise ValueError("Expected tensors with shape (N, C, H, W)")
+            raise ValueError(
+                "Expected tensors with shape (N, C, H, W)"
+            )
 
         mask_b = expand_mask_to(
             y_true,
@@ -659,34 +727,65 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             dtype=torch.bool,
         )
 
+        y_pred = y_pred.float().masked_fill(~mask_b, 0.0)
+        y_true = y_true.float().masked_fill(~mask_b, 0.0)
+
+        # ----------------------------------------------------------
+        # Pixel loss
+        # ----------------------------------------------------------
+
         pixel_loss = self.pixel_loss(
             y_pred,
             y_true,
             mask=mask_b,
         )
 
-        error = y_pred - y_true
+        zero = pixel_loss.new_zeros(())
 
-        multiscale_loss, sample_scale_losses = (
-            self._multiscale_loss(
-                error,
-                mask_b,
+        # ----------------------------------------------------------
+        # Sample multiscale loss
+        # ----------------------------------------------------------
+
+        multiscale_loss = zero
+        sample_scale_losses = []
+
+        if self.lambda_multiscale > 0.0:
+            error = y_pred - y_true
+
+            multiscale_loss, sample_scale_losses = (
+                self._multiscale_loss(
+                    error,
+                    mask_b,
+                )
             )
-        )
 
-        if months is None:
-            batch_mean_loss = y_pred.sum() * 0.0
-        else:
+        # ----------------------------------------------------------
+        # Batch-mean multiscale loss
+        # ----------------------------------------------------------
+
+        batch_mean_loss = zero
+
+        if self.lambda_batch_mean > 0.0:
+            if months is None:
+                raise ValueError(
+                    "months are required when "
+                    "lambda_batch_mean is positive"
+                )
+
             months = months.to(
                 device=y_pred.device,
                 dtype=torch.long,
             )
 
             if months.ndim != 1:
-                raise ValueError("months must be a 1D tensor")
+                raise ValueError(
+                    "months must be a 1D tensor"
+                )
 
             if months.shape[0] != y_pred.shape[0]:
-                raise ValueError("months length must match batch size")
+                raise ValueError(
+                    "months length must match batch size"
+                )
 
             batch_mean_loss = (
                 self._month_grouped_batch_mean_loss(
@@ -697,9 +796,17 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
                 )
             )
 
-        weighted_multiscale_loss = self.lambda_multiscale * multiscale_loss
+        # ----------------------------------------------------------
+        # Total loss
+        # ----------------------------------------------------------
 
-        weighted_batch_mean_loss = self.lambda_batch_mean * batch_mean_loss
+        weighted_multiscale_loss = (
+            self.lambda_multiscale * multiscale_loss
+        )
+
+        weighted_batch_mean_loss = (
+            self.lambda_batch_mean * batch_mean_loss
+        )
 
         total_loss = (
             pixel_loss
@@ -707,19 +814,30 @@ class GeoMaskedMSEMultiScaleLoss(nn.Module):
             + weighted_batch_mean_loss
         )
 
-        components: dict[str, torch.Tensor] = {
+        # ----------------------------------------------------------
+        # Diagnostics
+        # ----------------------------------------------------------
+
+        components = {
             "pixel_loss": pixel_loss.detach(),
             "multiscale_loss": multiscale_loss.detach(),
             "batch_mean_loss": batch_mean_loss.detach(),
-            "weighted_multiscale_loss": weighted_multiscale_loss.detach(),
-            "weighted_batch_mean_loss": weighted_batch_mean_loss.detach(),
+            "weighted_multiscale_loss": (
+                weighted_multiscale_loss.detach()
+            ),
+            "weighted_batch_mean_loss": (
+                weighted_batch_mean_loss.detach()
+            ),
         }
 
         for kernel_size, scale_loss in zip(
             self.pool_kernel_sizes,
-            sample_scale_losses, strict=False,
+            sample_scale_losses,
+            strict=False,
         ):
-            components[f"scale_{kernel_size}_loss"] = scale_loss.detach()
+            components[
+                f"scale_{kernel_size}_loss"
+            ] = scale_loss.detach()
 
         self.loss_components = components
 
