@@ -6,20 +6,24 @@ from .artifacts import (
     training_is_complete,
     training_marker,
 )
+
 from .completion import (
     ExperimentCompletion,
     inspect_completion,
 )
+
 from .consolidation import (
     combine_predictions,
     consolidate_predictions,
 )
+
 from .execution import (
     ExecutionSettings,
     InferenceSettings,
     RuntimeSettings,
     resolve_accelerator_and_device,
 )
+
 from .inference import (
     consolidate_setting,
     consolidation_is_complete,
@@ -29,6 +33,7 @@ from .inference import (
     standard_inference_complete,
     test_predictions,
 )
+
 from .orchestration import (
     ExperimentConfig,
     ExperimentSpec,
@@ -47,13 +52,19 @@ from .orchestration import (
     replace_setting,
     select_task_group,
 )
+
 from .runner import run_experiments
+
 from .summary import (
     print_training_recap,
     print_normalization_diagnostics,
     print_month_sampler_diagnostics,
 )
+
+from .tensorboard import read_tensorboard_scalars
+
 from .training import train
+
 from .utils import LOG_EXTERNAL_LOGGERS, make_net_kwargs
 
 __all__ = [
@@ -110,4 +121,6 @@ __all__ = [
     "train",
     "training_is_complete",
     "training_marker",
+    # TensorBoard
+    "read_tensorboard_scalars",
 ]

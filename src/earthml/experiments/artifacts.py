@@ -29,6 +29,14 @@ class ExperimentArtifacts:
         return self.exp_dir / "checkpoints"
 
     @property
+    def tensorboard_dir(self) -> Path:
+        return (
+            self.settings.exp_dir
+            / "tensorboard"
+            / f"{self.exp_name}{self.suffix}"
+        )
+
+    @property
     def weights(self) -> Path:
         return self.weights_dir / f"weights{self.suffix}.ckpt"
 

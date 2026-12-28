@@ -1,4 +1,4 @@
-import gc
+import gc, shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from functools import partial
@@ -192,11 +192,10 @@ def _core_train(
 
         # Tensorboard
         tb_logger = TensorBoardLogger(
-            save_dir=s.exp_dir / "tensorboard",
-            name=f"{exp_name}{suffix}",
+            save_dir=artifacts.tensorboard_dir.parent,
+            name=artifacts.tensorboard_dir.name,
             version="",
             default_hp_metric=False,
-            # log_graph=True,
         )
 
         tb_logger.log_hyperparams(
@@ -207,9 +206,7 @@ def _core_train(
                 "learning_rate": s.init_learning_rate,
                 "weight_decay": s.weight_decay,
                 "batch_size": s.batch_size,
-                "effective_batch_size": (
-                    s.batch_size * s.accumulate_grad_batches
-                ),
+                "effective_batch_size": s.batch_size * s.accumulate_grad_batches,
                 "normalization": s.normalization,
                 "normalization_input_mean": s.normalization_input_mean,
                 "normalization_input_std": s.normalization_input_std,
@@ -231,6 +228,7 @@ def _core_train(
         train_trainer = None
         model = None
         train_datamodule = None
+        tb_logger = None
         success = False
 
         try:
@@ -256,14 +254,13 @@ def _core_train(
 
             training_complete_file = artifacts.training_marker
 
-            # Mark downstream predictions stale before changing weights/normalizers.
+            # Mark downstream predictions stale before changing weights/normalizers
             training_complete_file.unlink(missing_ok=True)
             artifacts.inference_marker.unlink(missing_ok=True)
             consolidation_marker(s).unlink(missing_ok=True)
 
             if execution.force_retrain:
-                logger.print(f"[yellow]Force retrain enabled for leadtime {leadtime}.[/yellow]")
-                # Remove the resume checkpoint first
+                logger.print(f"[yellow]Force retrain enabled for leadtime {leadtime}[/yellow]")
                 last_checkpoint.unlink(missing_ok=True)
 
             resume_checkpoint = (
@@ -271,8 +268,19 @@ def _core_train(
                 if last_checkpoint.exists()
                 else None
             )
+
             if resume_checkpoint is None:
                 weights_file.unlink(missing_ok=True)
+
+                # Remove stale TensorBoard history before startin new training run
+                if artifacts.tensorboard_dir.exists():
+                    logger.info(
+                        "Removing previous TensorBoard history: %s",
+                        artifacts.tensorboard_dir,
+                    )
+
+                    shutil.rmtree(artifacts.tensorboard_dir)
+
             else:
                 logger.print(f"[yellow]Resuming training from {resume_checkpoint}[/yellow]")
 
@@ -534,10 +542,12 @@ def _core_train(
             train_datamodule = None
             model = None
 
-            try:
-                tb_logger.finalize("success" if success else "failed")
-            except Exception:
-                logger.exception("TensorBoard finalization failed")
+            if tb_logger is not None:
+                try:
+                    tb_logger.finalize("success" if success else "failed")
+
+                except Exception:
+                    logger.exception("TensorBoard finalization failed")
 
             gc.collect()
 
