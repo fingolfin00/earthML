@@ -13,6 +13,18 @@ from ..neural import NeuralMember, make_regional_boxes
 # Ablation configurations
 # ==========================================================
 
+ABLATION_PARAMETER_ALIASES = {
+    "smaatunet_kwargs_base_channels": "width",
+    "smaatunet_kwargs_depth": "depth",
+    "smaatunet_kwargs_kernels_per_layer": "kpl",
+    "smaatunet_kwargs_conv_kernel_size": "ks",
+    "smaatunet_kwargs_cbam_kernel_size": "cbamks",
+    "smaatunet_kwargs_reduction_ratio": "rr",
+    "smaatunet_kwargs_use_cbam": "cbam",
+    "smaatunet_kwargs_bilinear": "bilinear",
+    "smaatunet_kwargs_use_unet_skip_connections": "skip",
+}
+
 def replace_setting(
     s: Settings,
     parameter: str,
@@ -124,8 +136,13 @@ def ablation_output_suffix(
 
             return
 
+        parameter_name = ABLATION_PARAMETER_ALIASES.get(
+            parameter,
+            parameter,
+        )
+
         parts.append(
-            f"{parameter}_{format_ablation_value(new_value)}"
+            f"{parameter_name}_{format_ablation_value(new_value)}"
         )
 
     for parameter, (old_value, new_value) in differences.items():
