@@ -190,40 +190,6 @@ def _core_train(
             if s.normalization_target_mean != 0:
                 raise ValueError("SpatialDegradationMSELoss requires normalization_target_mean=0 when using an implicit zero baseline")
 
-        # Tensorboard
-        tb_logger = TensorBoardLogger(
-            save_dir=artifacts.tensorboard_dir.parent,
-            name=artifacts.tensorboard_dir.name,
-            version="",
-            default_hp_metric=False,
-        )
-
-        tb_logger.log_hyperparams(
-            {
-                "leadtime": leadtime,
-                "network": s.net_name,
-                "loss": s.loss_name,
-                "learning_rate": s.init_learning_rate,
-                "weight_decay": s.weight_decay,
-                "batch_size": s.batch_size,
-                "effective_batch_size": s.batch_size * s.accumulate_grad_batches,
-                "normalization": s.normalization,
-                "normalization_input_mean": s.normalization_input_mean,
-                "normalization_input_std": s.normalization_input_std,
-                "normalization_target_mean": s.normalization_target_mean,
-                "normalization_target_std": s.normalization_target_std,
-                "sample_target_mean": s.sample_target_mean,
-                "sample_target_std": s.sample_target_std,
-                "temporal_evolution_encoding": str(s.temporal_evolution_encoding),
-                "seasonal_encoding": s.seasonal_encoding,
-                "target_mode": s.target_mode,
-                "neural_seed": member_seed,
-                "neural_repeat": member[1] if member is not None else 0,
-                "validation_monitor": s.validation_monitor,
-                "validation_monitor_space": s.validation_monitor_space,
-            }
-        )
-
         # Initialize
         train_trainer = None
         model = None
@@ -272,7 +238,8 @@ def _core_train(
             if resume_checkpoint is None:
                 weights_file.unlink(missing_ok=True)
 
-                # Remove stale TensorBoard history before startin new training run
+                # Remove stale TensorBoard history before starting
+                # a new training run.
                 if artifacts.tensorboard_dir.exists():
                     logger.info(
                         "Removing previous TensorBoard history: %s",
@@ -283,6 +250,43 @@ def _core_train(
 
             else:
                 logger.print(f"[yellow]Resuming training from {resume_checkpoint}[/yellow]")
+
+            # ----------------------------------------------------------
+            # TensorBoard
+            # ----------------------------------------------------------
+
+            tb_logger = TensorBoardLogger(
+                save_dir=artifacts.tensorboard_dir.parent,
+                name=artifacts.tensorboard_dir.name,
+                version="",
+                default_hp_metric=False,
+            )
+
+            tb_logger.log_hyperparams(
+                {
+                    "leadtime": leadtime,
+                    "network": s.net_name,
+                    "loss": s.loss_name,
+                    "learning_rate": s.init_learning_rate,
+                    "weight_decay": s.weight_decay,
+                    "batch_size": s.batch_size,
+                    "effective_batch_size": s.batch_size * s.accumulate_grad_batches,
+                    "normalization": s.normalization,
+                    "normalization_input_mean": s.normalization_input_mean,
+                    "normalization_input_std": s.normalization_input_std,
+                    "normalization_target_mean": s.normalization_target_mean,
+                    "normalization_target_std": s.normalization_target_std,
+                    "sample_target_mean": s.sample_target_mean,
+                    "sample_target_std": s.sample_target_std,
+                    "temporal_evolution_encoding": str(s.temporal_evolution_encoding),
+                    "seasonal_encoding": s.seasonal_encoding,
+                    "target_mode": s.target_mode,
+                    "neural_seed": member_seed,
+                    "neural_repeat": member[1] if member is not None else 0,
+                    "validation_monitor": s.validation_monitor,
+                    "validation_monitor_space": s.validation_monitor_space,
+                }
+            )
 
             # Calculate latitudes for loss, net and metrics
             lat_dim = train_dataset.target_ds.earthml.guessed_dims.latitude
