@@ -316,6 +316,7 @@ class XarrayDataset(_RawDataset):
         input_channels: Sequence[ChannelInfo] | None = None,
         target_channels: Sequence[ChannelInfo] | None = None,
         metadata_only: bool = False,
+        return_target_stats: bool = False,
     ) -> None:
         if not isinstance(input_ds, xr.Dataset) or not isinstance(target_ds, xr.Dataset):
             raise TypeError("input_ds and target_ds must be xarray datasets")
@@ -347,6 +348,7 @@ class XarrayDataset(_RawDataset):
         self.pass_mask_as_input_extra_channel = pass_mask_as_input_extra_channel
         self.sample_target_mean = sample_target_mean
         self.sample_target_std = sample_target_std
+        self.return_target_stats = return_target_stats
 
         # ----------------------------------------------------------
         # Source channels and sample layout
@@ -755,7 +757,21 @@ class XarrayDataset(_RawDataset):
     # Model sample and transformations
     # ----------------------------------------------------------
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(
+        self,
+        idx: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        return self._get_sample(
+            idx,
+            return_target_stats=self.return_target_stats,
+        )
+
+    def _get_sample(
+        self,
+        idx: int,
+        *,
+        return_target_stats: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         x, y, mx, my = self.get_raw_sample(idx)
 
         if self.torch_mask == "target":
@@ -796,6 +812,8 @@ class XarrayDataset(_RawDataset):
                 **self.transform_x_args,
             )
 
+        target_kwargs = {}
+
         if self.transform_y is not None:
             target_kwargs = resolve_target_sample_kwargs(
                 dataset=self,
@@ -825,6 +843,9 @@ class XarrayDataset(_RawDataset):
 
             x = torch.cat([x, mask_channel], dim=0)
 
+        if return_target_stats:
+            return x, y, mask, self.months[idx], target_kwargs
+
         return x, y, mask, self.months[idx]
 
 # ==========================================================
@@ -841,6 +862,7 @@ class XarraySubset(_RawDataset):
         time_indices: Sequence[int],
     ) -> None:
         self.dataset = dataset
+        self.return_target_stats = dataset.return_target_stats
         self.indices = _normalize_indices(sample_indices, len(dataset))
         self.time_indices = _normalize_indices(time_indices, dataset.n_init_times)
 
@@ -871,7 +893,10 @@ class XarraySubset(_RawDataset):
         return len(self.indices)
 
     def __getitem__(self, idx: int):
-        return self.dataset[self.indices[idx]]
+        return self.dataset._get_sample(
+            self.indices[idx],
+            return_target_stats=self.return_target_stats,
+        )
 
     def _parent_indices(self, indices: Sequence[int]) -> list[int]:
         return [self.indices[i] for i in _normalize_indices(indices, len(self))]

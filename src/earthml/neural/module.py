@@ -358,14 +358,11 @@ class EarthMLLightningModule(L.LightningModule):
         """
         Configure physical-space RMSE and MAE for validation.
 
-        Only fixed target normalization statistics are supported.
+        Sample-dependent statistics are supplied by the validation batch.
         """
 
         if not normalize_target.fitted():
             raise ValueError("Target normalizer must be fitted")
-
-        if normalize_target.uses_sample_stats:
-            raise ValueError("Physical validation does not yet support sample-dependent target normalization")
 
         self.validation_target_normalizer = normalize_target
 
@@ -403,6 +400,7 @@ class EarthMLLightningModule(L.LightningModule):
         prediction: torch.Tensor,
         target: torch.Tensor,
         mask: torch.Tensor,
+        target_kwargs: dict[str, torch.Tensor] | None = None,
     ) -> None:
         """
         Evaluate RMSE and MAE in physical target units.
@@ -418,13 +416,16 @@ class EarthMLLightningModule(L.LightningModule):
             raise RuntimeError("Physical validation requires a target normalizer")
 
         normalizer = self.validation_target_normalizer
+        target_kwargs = target_kwargs or {}
 
         prediction_physical = normalizer.inverse_tensor(
             prediction.float(),
+            **target_kwargs,
         )
 
         target_physical = normalizer.inverse_tensor(
             target.float(),
+            **target_kwargs,
         )
 
         mask_b = expand_mask_to(
@@ -484,10 +485,14 @@ class EarthMLLightningModule(L.LightningModule):
         batch,
         stage: Stage,
     ) -> torch.Tensor:
-        if self.supervised:
-            x, y, mask, months = batch
+        target_kwargs = {}
+
+        if len(batch) == 5:
+            x, y, mask, months, target_kwargs = batch
         else:
-            x, _, mask, months = batch
+            x, y, mask, months = batch
+
+        if not self.supervised:
             y = x
 
         # Optimize network input memory format
@@ -587,6 +592,7 @@ class EarthMLLightningModule(L.LightningModule):
                 prediction=mu,
                 target=y,
                 mask=mask,
+                target_kwargs=target_kwargs,
             )
 
         # ------------------------------------------------------

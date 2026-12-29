@@ -411,6 +411,11 @@ def _core_train(
                     normalize_target,
                 )
 
+                if train_datamodule.val_dataset is not None:
+                    train_datamodule.val_dataset.return_target_stats = (
+                        normalize_target.uses_sample_stats
+                    )
+
             # ----------------------------------------------------------
             # Training diagnostics
             # ----------------------------------------------------------

@@ -1202,14 +1202,3 @@ class Settings:
                     "supported for RMSE and MAE."
                 )
 
-            if any(
-                isinstance(spec, str) and spec == "sample"
-                for spec in (
-                    self.normalization_target_mean,
-                    self.normalization_target_std,
-                )
-            ):
-                raise ValueError(
-                    "Physical validation monitoring does not yet "
-                    "support sample-dependent target normalization."
-                )
