@@ -15,6 +15,7 @@ from torchmetrics import MetricCollection
 from ..base import SplitStrategy
 from ..logging import get_logger
 
+from .baseline import BaselineDataset
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
     expand_mask_to,
@@ -23,13 +24,19 @@ from .metrics import (
     MaskedGeoBias,
     MaskedGeoCRMSE,
     MaskedGeoMAE,
+    MaskedGeoMAESkill,
     MaskedGeoRMSE,
+    MaskedGeoRMSESkill,
     MaskedGeoSpatialCorr,
+    MaskedGeoSpatialDegradationFraction,
     MaskedGeoStdRatio,
     MaskedGeoTemporalCorr,
     MaskedMAE,
+    MaskedMAESkill,
     MaskedRMSE,
+    MaskedRMSESkill,
     MaskedSpatialCorr,
+    MaskedSpatialDegradationFraction,
     MaskedStdRatio,
     MaskedTemporalCorr,
 )
@@ -230,6 +237,10 @@ class EarthMLLightningModule(L.LightningModule):
         self.validation_target_normalizer: Normalize | None = None
         self.val_physical_metrics: MetricCollection | None = None
 
+        self.val_baseline_metrics: MetricCollection | None = None
+        self.val_physical_baseline_metrics: MetricCollection | None = None
+        self.test_baseline_metrics: MetricCollection | None = None
+
         self.channels_last = False
 
         # ------------------------------------------------------
@@ -369,6 +380,119 @@ class EarthMLLightningModule(L.LightningModule):
 
         self.test_metrics = test_metrics
 
+    def _make_baseline_metrics(
+        self,
+        prefix: str,
+        spatial_shape: tuple[int, int, int],
+    ) -> MetricCollection:
+        latitudes = self.metric_latitudes
+
+        if latitudes is None:
+            metrics = {
+                "rmse_skill": MaskedRMSESkill(),
+                "mae_skill": MaskedMAESkill(),
+                "degradation_fraction": MaskedSpatialDegradationFraction(
+                    spatial_shape=spatial_shape,
+                ),
+            }
+
+        else:
+            metrics = {
+                "rmse_skill": MaskedGeoRMSESkill(
+                    latitudes,
+                ),
+                "mae_skill": MaskedGeoMAESkill(
+                    latitudes,
+                ),
+                "degradation_fraction": MaskedGeoSpatialDegradationFraction(
+                    latitudes,
+                    spatial_shape=spatial_shape,
+                ),
+            }
+
+        # RMSE and MAE skill have differently defined error sums, even if
+        # their values happen to agree on the first update.
+        return MetricCollection(
+            metrics,
+            prefix=prefix,
+            compute_groups=False,
+        ).to(self.device)
+
+    def configure_baseline_metrics(
+        self,
+        *,
+        stage: Literal["validation", "test"],
+        spatial_shape: tuple[int, int, int],
+        normalize_target: Normalize | None = None,
+    ) -> None:
+        """Enable reference-forecast metrics for evaluation only"""
+
+        if len(spatial_shape) != 3 or min(spatial_shape) <= 0:
+            raise ValueError("Expected positive baseline metric shape (C, H, W)")
+
+        if stage == "validation":
+            if normalize_target is None or not normalize_target.fitted():
+                raise ValueError("Physical baseline metrics require a fitted target normalizer")
+
+            self.validation_target_normalizer = normalize_target
+
+            self.val_baseline_metrics = self._make_baseline_metrics(
+                "val_",
+                spatial_shape,
+            )
+
+            self.val_physical_baseline_metrics = self._make_baseline_metrics(
+                "val_physical_",
+                spatial_shape,
+            )
+
+        elif stage == "test":
+            self.test_baseline_metrics = self._make_baseline_metrics(
+                "test_",
+                spatial_shape,
+            )
+
+        else:
+            raise ValueError(f"Unsupported baseline metric stage={stage!r}")
+
+    def _update_baseline_metrics(
+        self,
+        stage: Stage,
+        prediction: torch.Tensor,
+        target: torch.Tensor,
+        baseline: torch.Tensor | None,
+        mask: torch.Tensor,
+    ) -> None:
+        if stage == "validation":
+            metrics = self.val_baseline_metrics
+        elif stage == "test":
+            metrics = self.test_baseline_metrics
+        else:
+            metrics = None
+
+        if metrics is None:
+            if baseline is not None:
+                raise RuntimeError("Received a baseline without configured baseline metrics")
+            return
+
+        if baseline is None:
+            raise RuntimeError("Configured baseline metrics require a reference forecast")
+
+        metrics.update(
+            prediction,
+            target,
+            baseline,
+            mask,
+        )
+
+        self.log_dict(
+            metrics,
+            on_step=False,
+            on_epoch=True,
+            logger=self.logger is not None,
+        )
+
+
     def configure_physical_validation(
         self,
         normalize_target: Normalize,
@@ -427,6 +551,9 @@ class EarthMLLightningModule(L.LightningModule):
         target: torch.Tensor,
         mask: torch.Tensor,
         target_kwargs: dict[str, torch.Tensor] | None = None,
+        *,
+        baseline: torch.Tensor | None = None,
+        months: torch.Tensor | None = None,
     ) -> None:
         """
         Evaluate error metrics in physical target units.
@@ -435,7 +562,10 @@ class EarthMLLightningModule(L.LightningModule):
         forecasts cancel when computing prediction errors.
         """
 
-        if self.val_physical_metrics is None:
+        if (
+            self.val_physical_metrics is None
+            and self.val_physical_baseline_metrics is None
+        ):
             return
 
         if self.validation_target_normalizer is None:
@@ -446,11 +576,13 @@ class EarthMLLightningModule(L.LightningModule):
 
         prediction_physical = normalizer.inverse_tensor(
             prediction.float(),
+            months=months,
             **target_kwargs,
         )
 
         target_physical = normalizer.inverse_tensor(
             target.float(),
+            months=months,
             **target_kwargs,
         )
 
@@ -469,18 +601,43 @@ class EarthMLLightningModule(L.LightningModule):
             0.0,
         )
 
-        self.val_physical_metrics.update(
-            prediction_physical,
-            target_physical,
-            mask_b,
-        )
+        if self.val_physical_metrics is not None:
+            self.val_physical_metrics.update(
+                prediction_physical,
+                target_physical,
+                mask_b,
+            )
 
-        self.log_dict(
-            self.val_physical_metrics,
-            on_step=False,
-            on_epoch=True,
-            logger=self.logger is not None,
-        )
+            self.log_dict(
+                self.val_physical_metrics,
+                on_step=False,
+                on_epoch=True,
+                logger=self.logger is not None,
+            )
+
+        if self.val_physical_baseline_metrics is not None:
+            if baseline is None:
+                raise RuntimeError("Physical baseline metrics require a reference forecast")
+
+            baseline_physical = normalizer.inverse_tensor(
+                baseline.float(),
+                months=months,
+                **target_kwargs,
+            )
+
+            self.val_physical_baseline_metrics.update(
+                prediction_physical,
+                target_physical,
+                baseline_physical,
+                mask_b,
+            )
+
+            self.log_dict(
+                self.val_physical_baseline_metrics,
+                on_step=False,
+                on_epoch=True,
+                logger=self.logger is not None,
+            )
 
     def _log_loss_components(
         self,
@@ -512,8 +669,11 @@ class EarthMLLightningModule(L.LightningModule):
         stage: Stage,
     ) -> torch.Tensor:
         target_kwargs = {}
+        baseline = None
 
-        if len(batch) == 5:
+        if len(batch) == 6:
+            x, y, mask, months, target_kwargs, baseline = batch
+        elif len(batch) == 5:
             x, y, mask, months, target_kwargs = batch
         else:
             x, y, mask, months = batch
@@ -610,6 +770,18 @@ class EarthMLLightningModule(L.LightningModule):
         )
 
         # ------------------------------------------------------
+        # Baseline-dependent metrics
+        # ------------------------------------------------------
+
+        self._update_baseline_metrics(
+            stage,
+            mu,
+            y,
+            baseline,
+            mask,
+        )
+
+        # ------------------------------------------------------
         # Physical validation metrics
         # ------------------------------------------------------
 
@@ -619,6 +791,8 @@ class EarthMLLightningModule(L.LightningModule):
                 target=y,
                 mask=mask,
                 target_kwargs=target_kwargs,
+                baseline=baseline,
+                months=months,
             )
 
         # ------------------------------------------------------
@@ -808,6 +982,21 @@ class EarthMLLightningModule(L.LightningModule):
             test_metrics["test_scc"],
         )
 
+        if self.test_baseline_metrics is not None:
+            baseline_metrics = self.test_baseline_metrics.compute()
+
+            logger.info(
+                (
+                    "Test baseline comparison - "
+                    "RMSE skill: %.4f, "
+                    "MAE skill: %.4f, "
+                    "Degradation fraction: %.4f"
+                ),
+                baseline_metrics["test_rmse_skill"],
+                baseline_metrics["test_mae_skill"],
+                baseline_metrics["test_degradation_fraction"],
+            )
+
         if not self.test_step_outputs:
             raise RuntimeError("Testing produced no prediction batches")
 
@@ -966,6 +1155,7 @@ class SplitDataModule(L.LightningDataModule):
 
         self._train_dataset: XarrayDataset | XarraySubset | None = None
         self._val_dataset: XarrayDataset | XarraySubset | None = None
+        self.validation_baseline_dataset: BaselineDataset | None = None
 
         self.train_fraction = train_fraction
         self.batch_size = batch_size
@@ -1247,7 +1437,11 @@ class SplitDataModule(L.LightningDataModule):
         )
 
     def val_dataloader(self) -> DataLoader:
-        dataset = self.val_dataset
+        dataset = (
+            self.validation_baseline_dataset
+            if self.validation_baseline_dataset is not None
+            else self.val_dataset
+        )
 
         if self.group_batches_by_month:
             batch_sampler = SingleMonthBatchSampler(
@@ -1293,7 +1487,7 @@ class SingleMonthBatchSampler(BatchSampler):
 
     def __init__(
         self,
-        dataset: XarrayDataset | XarraySubset,
+        dataset: XarrayDataset | XarraySubset | BaselineDataset,
         batch_size: int,
         *,
         shuffle: bool = True,
@@ -1333,7 +1527,7 @@ class SingleMonthBatchSampler(BatchSampler):
 
     @staticmethod
     def _extract_months(
-        dataset: XarrayDataset | XarraySubset,
+        dataset: XarrayDataset | XarraySubset | BaselineDataset,
     ) -> torch.Tensor:
         months = torch.as_tensor(
             dataset.months,

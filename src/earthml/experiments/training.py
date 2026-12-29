@@ -23,6 +23,7 @@ from ..logging import (
     logging_scope,
 )
 from ..neural import (
+    BaselineDataset,
     EpochLoggingCallback,
     LearningRateChangePrinter,
     NeuralMember,
@@ -415,6 +416,24 @@ def _core_train(
                     train_datamodule.val_dataset.return_target_stats = (
                         normalize_target.uses_sample_stats
                     )
+
+            # Reference forecast metrics are independent of checkpoint monitoring.
+            if model.supervised:
+                validation_dataset = train_datamodule.val_dataset
+
+                train_datamodule.validation_baseline_dataset = BaselineDataset(
+                    dataset=validation_dataset,
+                    s=s,
+                    normalize_target=normalize_target,
+                    fc_clim=x_clim,
+                    an_clim=y_clim,
+                )
+
+                model.configure_baseline_metrics(
+                    stage="validation",
+                    spatial_shape=validation_dataset.y_shape[1:],
+                    normalize_target=normalize_target,
+                )
 
             # ----------------------------------------------------------
             # Training diagnostics

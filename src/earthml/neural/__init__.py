@@ -1,3 +1,4 @@
+from .baseline import BaselineDataset
 from .dataset import XarrayDataset, XarraySubset
 from .diagnostics import diagnostics
 from .fields import (
@@ -17,10 +18,16 @@ from .metrics import (
     MaskedBias,
     MaskedCRMSE,
     MaskedGeoCRMSE,
+    MaskedGeoMAESkill,
+    MaskedGeoRMSESkill,
+    MaskedGeoSpatialDegradationFraction,
     MaskedMAE,
+    MaskedMAESkill,
     MaskedMSE,
     MaskedRMSE,
+    MaskedRMSESkill,
     MaskedSpatialCorr,
+    MaskedSpatialDegradationFraction,
     MaskedStdRatio,
     MaskedTemporalCorr,
 )
@@ -73,6 +80,7 @@ from .utils import call_loss, resolve_loss
 
 __all__ = [
     # Modules
+    "BaselineDataset",
     "EarthMLLightningModule",
     "EpochLoggingCallback",
     "LeadtimeDatasets",
@@ -81,10 +89,16 @@ __all__ = [
     "MaskedBias",
     "MaskedCRMSE",
     "MaskedGeoCRMSE",
+    "MaskedGeoMAESkill",
+    "MaskedGeoRMSESkill",
+    "MaskedGeoSpatialDegradationFraction",
     "MaskedMAE",
+    "MaskedMAESkill",
     "MaskedMSE",
     "MaskedRMSE",
+    "MaskedRMSESkill",
     "MaskedSpatialCorr",
+    "MaskedSpatialDegradationFraction",
     "MaskedStdRatio",
     "MaskedTemporalCorr",
     "MonthlyNormalize",

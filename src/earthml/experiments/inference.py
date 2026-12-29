@@ -21,6 +21,7 @@ from ..logging import (
 )
 from ..misc import Table
 from ..neural import (
+    BaselineDataset,
     MonthlyNormalize,
     NeuralMember,
     Normalize,
@@ -660,8 +661,24 @@ def _core_inference(
                 dataset.sample_target_mean = "input"
                 dataset.sample_target_std = "input"
 
+                evaluation_dataset = dataset
+
+                if model.supervised:
+                    evaluation_dataset = BaselineDataset(
+                        dataset=dataset,
+                        s=s,
+                        normalize_target=normalize_target,
+                        fc_clim=x_clim,
+                        an_clim=y_clim,
+                    )
+
+                    model.configure_baseline_metrics(
+                        stage="test",
+                        spatial_shape=dataset.y_shape[1:],
+                    )
+
                 dataloader = DataLoader(
-                    dataset,
+                    evaluation_dataset,
                     batch_size=s.batch_size,
                     num_workers=options.torch_workers,
                     shuffle=False,
@@ -685,7 +702,7 @@ def _core_inference(
                     save_normalized=options.save_normalized_fields,
                 )
 
-                del dataloader
+                del dataloader, evaluation_dataset
 
             if signature != _standard_signature(s, exp_name, member, options):
                 raise RuntimeError("Training artifacts changed during inference")

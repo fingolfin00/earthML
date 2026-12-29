@@ -8,7 +8,6 @@ import torch
 import xarray as xr
 from torch.utils.data import DataLoader
 
-from ..base.climatology import select_clim_for_time
 from ..base.datasets import (
     open_zarr,
     safe_chunk_spec,
@@ -19,6 +18,7 @@ from ..base.definitions import TimeRangeSplit
 from ..base.fields import Fields
 from ..base.settings import Settings
 
+from .baseline import get_normalized_baseline
 from .dataset import XarrayDataset
 from .normalize import (
     MonthlyNormalize,
@@ -393,191 +393,6 @@ def save_normalized_fields(
 # ==========================================================
 # Baselines
 # ==========================================================
-
-def get_normalized_baseline(
-    s: Settings,
-    dataset: XarrayDataset,
-    normalize_target: Normalize | MonthlyNormalize,
-    target_sample_kwargs: dict,
-    months: torch.Tensor,
-    fc_clim: xr.Dataset | None,
-    an_clim: xr.Dataset | None,
-    *,
-    climatological: bool = False,
-) -> torch.Tensor:
-    """
-    Forecast baseline expressed in normalized NN target space.
-
-    climatological=False:
-        Original dynamical forecast.
-
-    climatological=True:
-        Forecast after conventional climatological bias correction.
-    """
-    target_shape = dataset.y_shape
-    n_samples, n_channels, height, width = target_shape
-
-    # Forecast values in the same raw representation as the input data
-    def forecast_tensor() -> torch.Tensor:
-        indices = dataset.target_to_input_channel_indices()
-
-        result = _collect_raw_fields(
-            dataset,
-            dim="x",
-            channels=indices,
-        )
-
-        if result.shape != target_shape:
-            raise ValueError(
-                "Cannot align central forecast channels with target: "
-                f"{tuple(result.shape)} != {target_shape}"
-            )
-
-        return result
-
-    # For deterministic anomaly-residual mode, the target uses the ensemble-mean forecast anomaly
-    def climatology_difference() -> torch.Tensor:
-        if fc_clim is None or an_clim is None:
-            raise ValueError(f"Climatologies are required for target_mode={s.target_mode!r}")
-
-        ref = dataset.target_ds
-        time_dim = ref.earthml.guessed_dims.time
-        lat_dim = ref.earthml.guessed_dims.latitude
-        lon_dim = ref.earthml.guessed_dims.longitude
-        if any(dim is None for dim in (time_dim, lat_dim, lon_dim)):
-            raise ValueError("Cannot identify target time/latitude/longitude dims")
-
-        times = ref[time_dim].values
-        n_times = len(times)
-        n_per_init = dataset.samples_per_init
-        if n_samples != n_times * n_per_init:
-            raise ValueError(
-                f"Sample/time mismatch: {n_samples} != {n_times} * {n_per_init}"
-            )
-
-        fc = select_clim_for_time(fc_clim, times, s.clim_period)[s.var_fc]
-        an = select_clim_for_time(an_clim, times, s.clim_period)[s.var_an]
-
-        # The deterministic residual anomaly is defined using an ensemble mean of forecast anomalies
-        if (
-            s.target_mode in {
-                "residual",
-                "anomaly_residual",
-            }
-            and "realization" in fc.dims
-        ):
-            fc = fc.mean("realization", skipna=True)
-
-        delta = (fc - an).sel({
-            lat_dim: ref[lat_dim],
-            lon_dim: ref[lon_dim],
-        })
-
-        expected_grid = (height, width)
-        if (delta.sizes[lat_dim], delta.sizes[lon_dim]) != expected_grid:
-            raise ValueError("Climatology/target spatial dimensions differ")
-
-        extra = set(delta.dims) - {time_dim, lat_dim, lon_dim, "realization"}
-        if extra:
-            raise ValueError(f"Unexpected climatology dimensions: {sorted(extra)}")
-
-        if "realization" not in delta.dims:
-            values = np.asarray(
-                delta.transpose(time_dim, lat_dim, lon_dim).values
-            ).copy()
-
-            result = torch.as_tensor(values, dtype=dataset.dtype)
-            result = result[:, None, :, :].repeat_interleave(n_per_init, dim=0)
-            result = result.expand(-1, n_channels, -1, -1)
-
-        else:
-            values = np.asarray(
-                delta.transpose(time_dim, "realization", lat_dim, lon_dim).values
-            ).copy()
-
-            n_realizations = values.shape[1]
-            result = torch.as_tensor(values, dtype=dataset.dtype)
-
-            if n_realizations == n_per_init and n_channels == 1:
-                # Time-major samples: (T,R,H,W) -> (T*R,1,H,W)
-                result = result.reshape(n_samples, 1, height, width)
-            elif n_per_init == 1 and n_realizations == n_channels:
-                # Realizations packed as target channels: (T,R,H,W)
-                pass
-            elif n_realizations == 1:
-                result = result.repeat_interleave(n_per_init, dim=0)
-                result = result.expand(-1, n_channels, -1, -1)
-            elif n_per_init == 1 and n_channels == 1:
-                # Deterministic target with ensemble climatology
-                result = result.mean(dim=1, keepdim=True)
-            else:
-                raise ValueError(
-                    "Cannot align climatology realizations with target: "
-                    f"climatology={tuple(result.shape)}, "
-                    f"target={target_shape}, "
-                    f"samples_per_init={n_per_init}"
-                )
-
-        if result.shape != target_shape:
-            raise ValueError(
-                "Climatology/target shape mismatch: "
-                f"{tuple(result.shape)} != {target_shape}"
-            )
-        return result
-
-    if s.target_mode == "analysis":
-        baseline_raw = forecast_tensor()
-
-        if climatological:
-            baseline_raw = (
-                baseline_raw - climatology_difference()
-            )
-
-    elif s.target_mode in {
-        "residual",
-        "residual_realization",
-    }:
-        baseline_raw = (
-            -climatology_difference()
-            if climatological
-            else torch.zeros(target_shape, dtype=dataset.dtype)
-        )
-
-    elif s.target_mode == "anomaly":
-        baseline_raw = forecast_tensor()
-
-        if not climatological:
-            baseline_raw = (
-                baseline_raw + climatology_difference()
-            )
-
-    elif s.target_mode in {
-        "anomaly_residual",
-        "anomaly_residual_realization",
-    }:
-        baseline_raw = (
-            torch.zeros(target_shape, dtype=dataset.dtype)
-            if climatological
-            else climatology_difference()
-        )
-
-    else:
-        raise ValueError(f"Unsupported target_mode={s.target_mode!r}")
-
-    baseline_norm = normalize_target(
-        baseline_raw,
-        months=months,
-        **target_sample_kwargs,
-    )
-
-    if baseline_norm.shape != target_shape:
-        raise ValueError(
-            "Normalized baseline/target shape mismatch: "
-            f"{tuple(baseline_norm.shape)} != {target_shape}"
-        )
-
-    return baseline_norm.detach().float().cpu()
-
 
 def get_normalized_zero_correction_baseline(
     s: Settings,

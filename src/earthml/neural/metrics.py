@@ -1390,6 +1390,290 @@ class MaskedGeoMAE(MaskedMAE):
 
 
 # ==========================================================
+# Baseline-dependent metrics
+# ==========================================================
+
+class _MaskedBaselineMetric(_MaskedMetric):
+    """Base class for comparisons against a reference forecast"""
+
+    is_differentiable = False
+
+    def __init__(
+        self,
+        *,
+        latitudes: torch.Tensor | None = None,
+    ) -> None:
+        super().__init__(latitudes=latitudes)
+
+        self.register_buffer(
+            "latitude_weights",
+            self.latitude_weights,
+            persistent=False,
+        )
+
+    @staticmethod
+    def _errors(
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        baseline: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if preds.shape != target.shape or baseline.shape != target.shape:
+            raise ValueError(
+                "Predictions, targets and baseline must have the same shape: "
+                f"{preds.shape}, {target.shape}, {baseline.shape}"
+            )
+
+        preds = preds.float()
+        target = target.float()
+        baseline = baseline.float()
+
+        # All comparisons must use exactly the same valid observations.
+        # Do not silently drop non-finite model predictions at valid points.
+        valid = (
+            expand_mask_to(target, mask)
+            & torch.isfinite(target)
+            & torch.isfinite(baseline)
+        )
+
+        model_error = (preds - target).masked_fill(
+            ~valid,
+            0.0,
+        )
+
+        baseline_error = (baseline - target).masked_fill(
+            ~valid,
+            0.0,
+        )
+
+        return model_error, baseline_error, valid
+
+
+class _MaskedSkill(_MaskedBaselineMetric):
+    """Skill computed from error sums over the complete epoch"""
+
+    higher_is_better = True
+
+    sum_model_error: torch.Tensor
+    sum_baseline_error: torch.Tensor
+
+    def __init__(
+        self,
+        *,
+        latitudes: torch.Tensor | None = None,
+    ) -> None:
+        super().__init__(latitudes=latitudes)
+
+        self.add_state(
+            "sum_model_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+        self.add_state(
+            "sum_baseline_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+    def _value(self, error: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    def _ratio(self, ratio: torch.Tensor) -> torch.Tensor:
+        return ratio
+
+    def update(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        baseline: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        model_error, baseline_error, valid = self._errors(
+            preds,
+            target,
+            baseline,
+            mask,
+        )
+
+        weights = self._weights(
+            model_error,
+            valid,
+        ).clamp_min(0.0)
+
+        # Zero-weight cells (including the poles) must not contaminate sums.
+        model_values = self._value(model_error).masked_fill(
+            weights == 0,
+            0.0,
+        )
+
+        baseline_values = self._value(baseline_error).masked_fill(
+            weights == 0,
+            0.0,
+        )
+
+        self.sum_model_error += (model_values * weights).sum()
+        self.sum_baseline_error += (baseline_values * weights).sum()
+
+    def compute(self) -> torch.Tensor:
+        ratio = self.sum_model_error / self.sum_baseline_error
+
+        skill = 1.0 - self._ratio(ratio)
+
+        # A perfect reference forecast (or no valid data) has undefined skill.
+        return skill.masked_fill(
+            self.sum_baseline_error <= 0,
+            torch.nan,
+        )
+
+
+class MaskedRMSESkill(_MaskedSkill):
+    """One minus model RMSE divided by baseline RMSE"""
+
+    def _value(self, error: torch.Tensor) -> torch.Tensor:
+        return error.square()
+
+    def _ratio(self, ratio: torch.Tensor) -> torch.Tensor:
+        return torch.sqrt(ratio)
+
+
+class MaskedGeoRMSESkill(MaskedRMSESkill):
+    def __init__(self, latitudes: torch.Tensor) -> None:
+        super().__init__(latitudes=latitudes)
+
+
+class MaskedMAESkill(_MaskedSkill):
+    """One minus model MAE divided by baseline MAE"""
+
+    def _value(self, error: torch.Tensor) -> torch.Tensor:
+        return error.abs()
+
+
+class MaskedGeoMAESkill(MaskedMAESkill):
+    def __init__(self, latitudes: torch.Tensor) -> None:
+        super().__init__(latitudes=latitudes)
+
+
+class MaskedSpatialDegradationFraction(_MaskedBaselineMetric):
+    """Fraction of valid locations with larger epoch RMSE than the baseline"""
+
+    higher_is_better = False
+
+    sum_model_squared_error: torch.Tensor
+    sum_baseline_squared_error: torch.Tensor
+    count: torch.Tensor
+
+    def __init__(
+        self,
+        *,
+        latitudes: torch.Tensor | None = None,
+        spatial_shape: tuple[int, int, int] | None = None,
+    ) -> None:
+        super().__init__(latitudes=latitudes)
+
+        shape = (0,) if spatial_shape is None else spatial_shape
+
+        for name in (
+            "sum_model_squared_error",
+            "sum_baseline_squared_error",
+            "count",
+        ):
+            self.add_state(
+                name,
+                default=torch.zeros(shape),
+                dist_reduce_fx="sum",
+            )
+
+    def update(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        baseline: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        if preds.ndim != 4:
+            raise ValueError(
+                "Spatial degradation expects tensors shaped (N, C, H, W)"
+            )
+
+        model_error, baseline_error, valid = self._errors(
+            preds,
+            target,
+            baseline,
+            mask,
+        )
+
+        model_sse = model_error.square().sum(dim=0)
+        baseline_sse = baseline_error.square().sum(dim=0)
+        count = valid.sum(dim=0).to(dtype=model_sse.dtype)
+
+        if self.count.numel() == 0:
+            self.sum_model_squared_error = torch.zeros_like(model_sse)
+            self.sum_baseline_squared_error = torch.zeros_like(baseline_sse)
+            self.count = torch.zeros_like(count)
+
+        if self.count.shape != count.shape:
+            raise ValueError(
+                f"Spatial metric shape {self.count.shape} != {count.shape}"
+            )
+
+        self.sum_model_squared_error += model_sse
+        self.sum_baseline_squared_error += baseline_sse
+        self.count += count
+
+    def compute(self) -> torch.Tensor:
+        if self.count.numel() == 0:
+            return self.count.new_full((), torch.nan)
+
+        valid = self.count > 0
+
+        weights = valid.to(dtype=self.count.dtype)
+
+        if self.latitude_weights is not None:
+            h = self.count.shape[-2]
+
+            if self.latitude_weights.numel() != h:
+                raise ValueError("Latitude count does not match spatial metric")
+
+            geo_weights = self.latitude_weights.to(
+                device=weights.device,
+                dtype=weights.dtype,
+            ).clamp_min(0.0).view(1, h, 1)
+
+            weights = weights * geo_weights
+
+        # Both squared-error sums have the same count at each location,
+        # so comparing them is equivalent to comparing location-wise RMSE.
+        degraded = (
+            self.sum_model_squared_error > self.sum_baseline_squared_error
+        )
+
+        fraction = (degraded * weights).sum() / weights.sum()
+
+        # Missing predictions on valid, positively weighted cells must not
+        # appear as improvements merely because NaN comparisons are false.
+        nonfinite = (
+            ~torch.isfinite(self.sum_model_squared_error)
+            | ~torch.isfinite(self.sum_baseline_squared_error)
+        ) & (weights > 0)
+
+        return fraction.masked_fill(nonfinite.any(), torch.nan)
+
+
+class MaskedGeoSpatialDegradationFraction(MaskedSpatialDegradationFraction):
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+        *,
+        spatial_shape: tuple[int, int, int] | None = None,
+    ) -> None:
+        super().__init__(
+            latitudes=latitudes,
+            spatial_shape=spatial_shape,
+        )
+
+
+# ==========================================================
 # Standard-deviation ratio
 # ==========================================================
 
