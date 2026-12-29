@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,12 @@ ABLATION_PARAMETER_ALIASES = {
     "smaatunet_kwargs_bilinear": "bilinear",
     "smaatunet_kwargs_use_unet_skip_connections": "skip",
 }
+
+AblationConfiguration = (
+    tuple[str, Settings]
+    | tuple[str, Settings, str | None]
+)
+
 
 def replace_setting(
     s: Settings,
@@ -220,20 +227,43 @@ def generate_ablation_settings(
 
 def finalize_ablation_settings(
     base: Settings,
-    configurations: Iterable[tuple[str, Settings]],
+    configurations: Iterable[AblationConfiguration],
 ) -> list[tuple[str, Settings]]:
-    """Finalize ablation output names and reject path collisions"""
+    """Finalize ablation output names and reject path collisions."""
 
     result = []
     paths = set()
 
-    for name, s in configurations:
+    for configuration in configurations:
+        if len(configuration) == 2:
+            name, s = configuration
+            output_suffix = None
+        else:
+            name, s, output_suffix = configuration
+
         s.validate_resolved()
 
-        suffix = ablation_output_suffix(
-            base,
-            s,
-        )
+        # Resolve automatic or explicit output suffix
+        if output_suffix is None:
+            suffix = ablation_output_suffix(
+                base,
+                s,
+            )
+        else:
+            if not isinstance(output_suffix, str):
+                raise TypeError(
+                    "Explicit output suffix must be a string."
+                )
+
+            if output_suffix and not re.fullmatch(
+                r"[a-zA-Z0-9_-]+",
+                output_suffix,
+            ):
+                raise ValueError(
+                    f"Invalid explicit output suffix: {output_suffix!r}"
+                )
+
+            suffix = output_suffix
 
         s = replace(
             s,
@@ -248,12 +278,15 @@ def finalize_ablation_settings(
             ),
         )
 
+        # Validate filesystem component length
         if len(s.output_name.encode("utf-8")) > 255:
             raise ValueError(
                 "Experiment output name exceeds 255 bytes: "
-                f"{s.output_name}"
+                f"{s.output_name}. "
+                "Consider specifying a shorter explicit output_suffix."
             )
 
+        # Reject duplicate output paths
         if s.exp_dir in paths:
             raise ValueError(
                 "Ablation configurations produce duplicate "
@@ -264,7 +297,6 @@ def finalize_ablation_settings(
         result.append((name, s))
 
     return result
-
 
 # ==========================================================
 # Experiment configurations
@@ -280,7 +312,7 @@ class ExperimentConfig:
     regions: Mapping[str, dict | None]
     ablations: Mapping[str, Sequence[Any]] = field(default_factory=dict)
     ablation_mode: Literal["ofat", "grid"] = "ofat"
-    extra_configurations: Callable[[Settings], Iterable[tuple[str, Settings]]] | None = None
+    extra_configurations: Callable[[Settings], Iterable[AblationConfiguration]] | None = None
 
     def iter_settings(
         self,
@@ -300,7 +332,7 @@ class ExperimentConfig:
                     region,
                 )
 
-                configurations = list(
+                configurations: list[AblationConfiguration] = list(
                     generate_ablation_settings(
                         base,
                         self.ablations,
