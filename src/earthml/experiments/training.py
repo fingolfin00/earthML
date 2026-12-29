@@ -14,7 +14,11 @@ from lightning.pytorch.callbacks import (
 )
 from lightning.pytorch.loggers import TensorBoardLogger
 
-from ..base import Settings, atomic_write_text
+from ..base import (
+    BASELINE_METRICS,
+    Settings,
+    atomic_write_text,
+)
 from ..logging import (
     diagnostic_enabled,
     get_logger,
@@ -406,21 +410,31 @@ def _core_train(
                 train_datamodule.val_dataset.transform_x = normalize_input
                 train_datamodule.val_dataset.transform_y = normalize_target
 
-            # Configure physical validation metrics
-            if s.validation_monitor_space == "physical":
+            # Metric selection is independent of checkpoint monitoring.
+            model.configure_metrics(
+                metrics_train=s.metrics_train,
+                metrics_validation=s.metrics_validation,
+                metrics_test=s.metrics_test,
+            )
+
+            validation_dataset = train_datamodule.val_dataset
+
+            if s.metrics_validation_physical:
                 model.configure_physical_validation(
                     normalize_target,
+                    metrics=s.metrics_validation_physical,
                 )
 
-                if train_datamodule.val_dataset is not None:
-                    train_datamodule.val_dataset.return_target_stats = (
+                if model.val_physical_metrics is not None:
+                    validation_dataset.return_target_stats = (
                         normalize_target.uses_sample_stats
                     )
 
-            # Reference forecast metrics are independent of checkpoint monitoring.
-            if model.supervised:
-                validation_dataset = train_datamodule.val_dataset
+            needs_baseline = BASELINE_METRICS.intersection(
+                (*s.metrics_validation, *s.metrics_validation_physical)
+            )
 
+            if model.supervised and needs_baseline:
                 train_datamodule.validation_baseline_dataset = BaselineDataset(
                     dataset=validation_dataset,
                     s=s,
@@ -433,6 +447,8 @@ def _core_train(
                     stage="validation",
                     spatial_shape=validation_dataset.y_shape[1:],
                     normalize_target=normalize_target,
+                    metrics=s.metrics_validation,
+                    physical_metrics=s.metrics_validation_physical,
                 )
 
             # ----------------------------------------------------------

@@ -12,7 +12,13 @@ import torch
 import xarray as xr
 from torch.utils.data import DataLoader
 
-from ..base import Settings, atomic_write_text, safe_chunk_spec, save_zarr
+from ..base import (
+    BASELINE_METRICS,
+    Settings,
+    atomic_write_text,
+    safe_chunk_spec,
+    save_zarr,
+)
 from ..logging import (
     get_logger,
     interactive_logging,
@@ -620,6 +626,13 @@ def _core_inference(
                 **net_kwargs,
             ).to(device)
             del template_model
+
+            model.configure_metrics(
+                metrics_train=s.metrics_train,
+                metrics_validation=s.metrics_validation,
+                metrics_test=s.metrics_test,
+            )
+
             model.channels_last = options.channels_last and device.type == "cuda"
             if model.channels_last:
                 model = model.to(memory_format=torch.channels_last)
@@ -663,7 +676,7 @@ def _core_inference(
 
                 evaluation_dataset = dataset
 
-                if model.supervised:
+                if model.supervised and BASELINE_METRICS.intersection(s.metrics_test):
                     evaluation_dataset = BaselineDataset(
                         dataset=dataset,
                         s=s,
@@ -675,6 +688,7 @@ def _core_inference(
                     model.configure_baseline_metrics(
                         stage="test",
                         spatial_shape=dataset.y_shape[1:],
+                        metrics=s.metrics_test,
                     )
 
                 dataloader = DataLoader(

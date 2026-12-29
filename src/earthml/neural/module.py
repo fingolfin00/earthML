@@ -12,7 +12,18 @@ from torch import nn
 from torch.utils.data import BatchSampler, DataLoader
 from torchmetrics import MetricCollection
 
-from ..base import SplitStrategy
+from ..base import (
+    BASELINE_METRICS,
+    DEFAULT_METRICS_TEST,
+    DEFAULT_METRICS_TRAIN,
+    DEFAULT_METRICS_VALIDATION,
+    DEFAULT_METRICS_VALIDATION_PHYSICAL,
+    DETERMINISTIC_METRICS,
+    EVALUATION_METRICS,
+    PHYSICAL_METRICS,
+    Settings,
+    SplitStrategy,
+)
 from ..logging import get_logger
 
 from .baseline import BaselineDataset
@@ -259,7 +270,10 @@ class EarthMLLightningModule(L.LightningModule):
             persistent=True,
         )
 
-        self._configure_metrics(latitudes)
+        self.configure_metrics()
+        self.register_load_state_dict_pre_hook(
+            self._reconcile_metric_buffers,
+        )
 
         # ------------------------------------------------------
         # Test outputs
@@ -274,144 +288,168 @@ class EarthMLLightningModule(L.LightningModule):
         self.test_months: torch.Tensor | None = None
         self.test_masks: torch.Tensor | None = None
 
-    def _configure_metrics(
+    def _make_metrics(
         self,
-        latitudes: torch.Tensor | None,
+        selection: tuple[str, ...],
+        prefix: str,
+    ) -> MetricCollection | None:
+        """Instantiate only selected deterministic metrics"""
+
+        factories = {
+            "bias": (MaskedBias, MaskedGeoBias),
+            "mae": (MaskedMAE, MaskedGeoMAE),
+            "rmse": (MaskedRMSE, MaskedGeoRMSE),
+            "crmse": (MaskedCRMSE, MaskedGeoCRMSE),
+            "std_ratio": (MaskedStdRatio, MaskedGeoStdRatio),
+            "tcc": (MaskedTemporalCorr, MaskedGeoTemporalCorr),
+            "scc": (MaskedSpatialCorr, MaskedGeoSpatialCorr),
+        }
+
+        metrics = {}
+        latitudes = self.metric_latitudes
+
+        for name in selection:
+            if name in BASELINE_METRICS:
+                continue
+
+            plain, geographic = factories[name]
+            metric = (
+                plain()
+                if latitudes is None
+                else geographic(latitudes)
+            )
+
+            # These buffers are derived from metric_latitudes. Keep legacy
+            # persistent buffers for the original normalized metric keys.
+            if prefix == "val_physical_" or (
+                name == "scc" and prefix != "test_"
+            ):
+                metric.register_buffer(
+                    "latitude_weights",
+                    metric.latitude_weights,
+                    persistent=False,
+                )
+
+            metrics[name] = metric
+
+        if not metrics:
+            return None
+
+        # Equal initial error sums do not imply interchangeable metric states.
+        return MetricCollection(
+            metrics,
+            prefix=prefix,
+            compute_groups=False,
+        ).to(self.device)
+
+    def configure_metrics(
+        self,
+        *,
+        metrics_train: tuple[str, ...] = DEFAULT_METRICS_TRAIN,
+        metrics_validation: tuple[str, ...] = DEFAULT_METRICS_VALIDATION,
+        metrics_test: tuple[str, ...] = DEFAULT_METRICS_TEST,
     ) -> None:
+        """Configure normalized deterministic collections before fitting/testing"""
+
+        Settings.validate_metric_selection(
+            "metrics_train",
+            metrics_train,
+            DETERMINISTIC_METRICS,
+        )
+        Settings.validate_metric_selection(
+            "metrics_validation",
+            metrics_validation,
+            EVALUATION_METRICS,
+        )
+        Settings.validate_metric_selection(
+            "metrics_test",
+            metrics_test,
+            EVALUATION_METRICS,
+        )
+
+        self.train_metrics = self._make_metrics(
+            metrics_train,
+            "train_",
+        )
+
+        self.val_metrics = self._make_metrics(
+            metrics_validation,
+            "val_",
+        )
+
+        self.test_metrics = self._make_metrics(
+            metrics_test,
+            "test_",
+        )
+
+    def _reconcile_metric_buffers(
+        self,
+        module: nn.Module,
+        state_dict: dict[str, torch.Tensor],
+        prefix: str,
+        local_metadata: dict,
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        """Allow strict checkpoint loading after a diagnostic selection change.
+
+        Only known derived metric latitude buffers may be added or removed.
+        Network parameters and the model's latitude coordinates remain strict.
         """
-        Configure train, validation and test metrics.
 
-        If latitude coordinates are available, use cosine-latitude
-        weighted geographic metrics.
+        current = module.state_dict()
 
-        Otherwise preserve the previous equal-grid-cell weighting.
-        """
-        if latitudes is None:
-            base_metrics = MetricCollection(
-                {
-                    "bias": MaskedBias(),
-                    "mae": MaskedMAE(),
-                    "rmse": MaskedRMSE(),
-                    "crmse": MaskedCRMSE(),
-                    "std_ratio": MaskedStdRatio(),
-                    "tcc": MaskedTemporalCorr(),
-                }
-            )
+        for collection in ("train_metrics", "val_metrics", "test_metrics"):
+            for name in DETERMINISTIC_METRICS:
+                key = f"{collection}.{name}.latitude_weights"
+                saved_key = prefix + key
 
-            test_metrics = MetricCollection(
-                {
-                    "bias": MaskedBias(),
-                    "mae": MaskedMAE(),
-                    "rmse": MaskedRMSE(),
-                    "crmse": MaskedCRMSE(),
-                    "std_ratio": MaskedStdRatio(),
-                    "tcc": MaskedTemporalCorr(),
-                    "scc": MaskedSpatialCorr(),
-                },
-                prefix="test_",
-            )
-
-        else:
-            base_metrics = MetricCollection(
-                {
-                    "bias": MaskedGeoBias(
-                        latitudes,
-                    ),
-                    "mae": MaskedGeoMAE(
-                        latitudes,
-                    ),
-                    "rmse": MaskedGeoRMSE(
-                        latitudes,
-                    ),
-                    "crmse": MaskedGeoCRMSE(
-                        latitudes,
-                    ),
-                    "std_ratio": MaskedGeoStdRatio(
-                        latitudes,
-                    ),
-                    "tcc": MaskedGeoTemporalCorr(
-                        latitudes,
-                    ),
-                }
-            )
-
-            test_metrics = MetricCollection(
-                {
-                    "bias": MaskedGeoBias(
-                        latitudes,
-                    ),
-                    "mae": MaskedGeoMAE(
-                        latitudes,
-                    ),
-                    "rmse": MaskedGeoRMSE(
-                        latitudes,
-                    ),
-                    "crmse": MaskedGeoCRMSE(
-                        latitudes,
-                    ),
-                    "std_ratio": MaskedGeoStdRatio(
-                        latitudes,
-                    ),
-                    "tcc": MaskedGeoTemporalCorr(
-                        latitudes,
-                    ),
-                    "scc": MaskedGeoSpatialCorr(
-                        latitudes,
-                    ),
-                },
-                prefix="test_",
-            )
-
-        self.train_metrics = base_metrics.clone(
-            prefix="train_",
-        )
-
-        self.val_metrics = test_metrics.clone(
-            prefix="val_",
-        )
-
-        # Do not introduce a new required checkpoint buffer.
-        val_scc = self.val_metrics["scc"]
-        val_scc.register_buffer(
-            "latitude_weights",
-            val_scc.latitude_weights,
-            persistent=False,
-        )
-
-        self.test_metrics = test_metrics
+                if key not in current:
+                    state_dict.pop(saved_key, None)
+                elif saved_key not in state_dict:
+                    state_dict[saved_key] = current[key]
 
     def _make_baseline_metrics(
         self,
         prefix: str,
         spatial_shape: tuple[int, int, int],
-    ) -> MetricCollection:
+        selection: tuple[str, ...],
+    ) -> MetricCollection | None:
         latitudes = self.metric_latitudes
 
-        if latitudes is None:
-            metrics = {
-                "rmse_skill": MaskedRMSESkill(),
-                "mae_skill": MaskedMAESkill(),
-                "degradation_fraction": MaskedSpatialDegradationFraction(
-                    spatial_shape=spatial_shape,
-                ),
-            }
+        factories = {
+            "rmse_skill": (MaskedRMSESkill, MaskedGeoRMSESkill),
+            "mae_skill": (MaskedMAESkill, MaskedGeoMAESkill),
+            "degradation_fraction": (
+                MaskedSpatialDegradationFraction,
+                MaskedGeoSpatialDegradationFraction,
+            ),
+        }
 
-        else:
-            metrics = {
-                "rmse_skill": MaskedGeoRMSESkill(
-                    latitudes,
-                ),
-                "mae_skill": MaskedGeoMAESkill(
-                    latitudes,
-                ),
-                "degradation_fraction": MaskedGeoSpatialDegradationFraction(
-                    latitudes,
-                    spatial_shape=spatial_shape,
-                ),
-            }
+        metrics = {}
 
-        # RMSE and MAE skill have differently defined error sums, even if
-        # their values happen to agree on the first update.
+        for name in selection:
+            if name not in BASELINE_METRICS:
+                continue
+
+            plain, geographic = factories[name]
+            kwargs = (
+                {"spatial_shape": spatial_shape}
+                if name == "degradation_fraction"
+                else {}
+            )
+
+            metrics[name] = (
+                plain(**kwargs)
+                if latitudes is None
+                else geographic(latitudes, **kwargs)
+            )
+
+        if not metrics:
+            return None
+
         return MetricCollection(
             metrics,
             prefix=prefix,
@@ -424,32 +462,63 @@ class EarthMLLightningModule(L.LightningModule):
         stage: Literal["validation", "test"],
         spatial_shape: tuple[int, int, int],
         normalize_target: Normalize | None = None,
+        metrics: tuple[str, ...] | None = None,
+        physical_metrics: tuple[str, ...] = DEFAULT_METRICS_VALIDATION_PHYSICAL,
     ) -> None:
-        """Enable reference-forecast metrics for evaluation only"""
+        """Enable selected reference-forecast metrics for evaluation only"""
 
         if len(spatial_shape) != 3 or min(spatial_shape) <= 0:
             raise ValueError("Expected positive baseline metric shape (C, H, W)")
 
         if stage == "validation":
-            if normalize_target is None or not normalize_target.fitted():
-                raise ValueError("Physical baseline metrics require a fitted target normalizer")
+            if metrics is None:
+                metrics = DEFAULT_METRICS_VALIDATION
 
-            self.validation_target_normalizer = normalize_target
+            Settings.validate_metric_selection(
+                "metrics_validation",
+                metrics,
+                EVALUATION_METRICS,
+            )
+            Settings.validate_metric_selection(
+                "metrics_validation_physical",
+                physical_metrics,
+                PHYSICAL_METRICS,
+            )
+
+            if BASELINE_METRICS.intersection(physical_metrics):
+                if normalize_target is None or not normalize_target.fitted():
+                    raise ValueError(
+                        "Physical baseline metrics require a fitted target normalizer"
+                    )
+
+                self.validation_target_normalizer = normalize_target
 
             self.val_baseline_metrics = self._make_baseline_metrics(
                 "val_",
                 spatial_shape,
+                metrics,
             )
 
             self.val_physical_baseline_metrics = self._make_baseline_metrics(
                 "val_physical_",
                 spatial_shape,
+                physical_metrics,
             )
 
         elif stage == "test":
+            if metrics is None:
+                metrics = DEFAULT_METRICS_TEST
+
+            Settings.validate_metric_selection(
+                "metrics_test",
+                metrics,
+                EVALUATION_METRICS,
+            )
+
             self.test_baseline_metrics = self._make_baseline_metrics(
                 "test_",
                 spatial_shape,
+                metrics,
             )
 
         else:
@@ -471,7 +540,11 @@ class EarthMLLightningModule(L.LightningModule):
             metrics = None
 
         if metrics is None:
-            if baseline is not None:
+            # Physical-only validation can legitimately supply a baseline.
+            if baseline is not None and not (
+                stage == "validation"
+                and self.val_physical_baseline_metrics is not None
+            ):
                 raise RuntimeError("Received a baseline without configured baseline metrics")
             return
 
@@ -496,54 +569,25 @@ class EarthMLLightningModule(L.LightningModule):
     def configure_physical_validation(
         self,
         normalize_target: Normalize,
+        metrics: tuple[str, ...] = DEFAULT_METRICS_VALIDATION_PHYSICAL,
     ) -> None:
-        """
-        Configure physical-space error metrics for validation.
+        """Configure selected physical-space deterministic error metrics"""
 
-        Sample-dependent statistics are supplied by the validation batch.
-        """
+        Settings.validate_metric_selection(
+            "metrics_validation_physical",
+            metrics,
+            PHYSICAL_METRICS,
+        )
 
         if not normalize_target.fitted():
             raise ValueError("Target normalizer must be fitted")
 
         self.validation_target_normalizer = normalize_target
 
-        if self.metric_latitudes is None:
-            metrics = {
-                "bias": MaskedBias(),
-                "rmse": MaskedRMSE(),
-                "mae": MaskedMAE(),
-                "crmse": MaskedCRMSE(),
-            }
-
-        else:
-            metrics = {
-                "bias": MaskedGeoBias(
-                    self.metric_latitudes,
-                ),
-                "rmse": MaskedGeoRMSE(
-                    self.metric_latitudes,
-                ),
-                "mae": MaskedGeoMAE(
-                    self.metric_latitudes,
-                ),
-                "crmse": MaskedGeoCRMSE(
-                    self.metric_latitudes,
-                ),
-            }
-
-        # Validation-only buffers must not become required model weights during inference
-        for metric in metrics.values():
-            metric.register_buffer(
-                "latitude_weights",
-                metric.latitude_weights,
-                persistent=False,
-            )
-
-        self.val_physical_metrics = MetricCollection(
+        self.val_physical_metrics = self._make_metrics(
             metrics,
-            prefix="val_physical_",
-        ).to(self.device)
+            "val_physical_",
+        )
 
     def _update_physical_validation_metrics(
         self,
@@ -756,18 +800,19 @@ class EarthMLLightningModule(L.LightningModule):
         # Metrics
         # ------------------------------------------------------
 
-        metrics.update(
-            mu,
-            y,
-            mask,
-        )
+        if metrics is not None:
+            metrics.update(
+                mu,
+                y,
+                mask,
+            )
 
-        self.log_dict(
-            metrics,
-            on_step=False,
-            on_epoch=True,
-            logger=self.logger is not None,
-        )
+            self.log_dict(
+                metrics,
+                on_step=False,
+                on_epoch=True,
+                logger=self.logger is not None,
+            )
 
         # ------------------------------------------------------
         # Baseline-dependent metrics
@@ -960,42 +1005,34 @@ class EarthMLLightningModule(L.LightningModule):
         self.test_masks = None
 
     def on_test_epoch_end(self) -> None:
-        test_metrics = self.test_metrics.compute()
+        labels = {
+            "bias": "Bias",
+            "mae": "MAE",
+            "rmse": "RMSE",
+            "crmse": "cRMSE",
+            "std_ratio": "Std ratio",
+            "tcc": "TCC",
+            "scc": "SCC",
+            "rmse_skill": "RMSE skill",
+            "mae_skill": "MAE skill",
+            "degradation_fraction": "Degradation fraction",
+        }
 
-        logger.info(
-            (
-                "Test Results - "
-                "Bias: %.4f, "
-                "MAE: %.4f, "
-                "RMSE: %.4f, "
-                "cRMSE: %.4f, "
-                "Std ratio: %.4f, "
-                "TCC: %.4f, "
-                "SCC: %.4f"
-            ),
-            test_metrics["test_bias"],
-            test_metrics["test_mae"],
-            test_metrics["test_rmse"],
-            test_metrics["test_crmse"],
-            test_metrics["test_std_ratio"],
-            test_metrics["test_tcc"],
-            test_metrics["test_scc"],
-        )
+        for collection, heading in (
+            (self.test_metrics, "Test Results"),
+            (self.test_baseline_metrics, "Test baseline comparison"),
+        ):
+            if collection is None:
+                continue
 
-        if self.test_baseline_metrics is not None:
-            baseline_metrics = self.test_baseline_metrics.compute()
-
-            logger.info(
-                (
-                    "Test baseline comparison - "
-                    "RMSE skill: %.4f, "
-                    "MAE skill: %.4f, "
-                    "Degradation fraction: %.4f"
-                ),
-                baseline_metrics["test_rmse_skill"],
-                baseline_metrics["test_mae_skill"],
-                baseline_metrics["test_degradation_fraction"],
+            values = collection.compute()
+            summary = ", ".join(
+                f"{label}: {float(values[f'test_{name}']):.4f}"
+                for name, label in labels.items()
+                if f"test_{name}" in values
             )
+
+            logger.info("%s - %s", heading, summary)
 
         if not self.test_step_outputs:
             raise RuntimeError("Testing produced no prediction batches")

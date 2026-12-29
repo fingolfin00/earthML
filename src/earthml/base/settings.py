@@ -19,6 +19,17 @@ from .definitions import (
     TargetMode,
     ValidationMonitor,
     ValidationMonitorSpace,
+    DeterministicMetric,
+    EvaluationMetric,
+    PhysicalMetric,
+    DEFAULT_METRICS_TEST,
+    DEFAULT_METRICS_TRAIN,
+    DEFAULT_METRICS_VALIDATION,
+    DEFAULT_METRICS_VALIDATION_PHYSICAL,
+    METRIC_SELECTION_FIELDS,
+    DETERMINISTIC_METRICS,
+    EVALUATION_METRICS,
+    PHYSICAL_METRICS,
 )
 from .persistence import atomic_write_text
 
@@ -29,6 +40,7 @@ CONFIG_COMPARE_IGNORE = {
     "plot_root_dir",
     "profiling_root_dir",
     "extra_suffix_folder",
+    *METRIC_SELECTION_FIELDS,
 }
 
 
@@ -153,6 +165,11 @@ class Settings:
 
     validation_monitor: ValidationMonitor = "loss"
     validation_monitor_space: ValidationMonitorSpace = "normalized"
+
+    metrics_train: tuple[DeterministicMetric, ...] = DEFAULT_METRICS_TRAIN
+    metrics_validation: tuple[EvaluationMetric, ...] = DEFAULT_METRICS_VALIDATION
+    metrics_validation_physical: tuple[PhysicalMetric, ...] = DEFAULT_METRICS_VALIDATION_PHYSICAL
+    metrics_test: tuple[EvaluationMetric, ...] = DEFAULT_METRICS_TEST
 
     early_stopping_patience: int = 10
 
@@ -628,6 +645,10 @@ class Settings:
                 config["extra_input_variables"]
             )
 
+        for name in METRIC_SELECTION_FIELDS:
+            if isinstance(config.get(name), list):
+                config[name] = tuple(config[name])
+
         if isinstance(config.get("seed"), list):
             config["seed"] = tuple(config["seed"])
 
@@ -730,6 +751,25 @@ class Settings:
         if self.var_fc in self.extra_input_variables:
             raise ValueError(f"extra_input_variables cannot contain var_fc ({self.var_fc!r})")
 
+
+    @staticmethod
+    def validate_metric_selection(
+        name: str,
+        selection: tuple[str, ...],
+        allowed: frozenset[str],
+    ) -> None:
+        if not isinstance(selection, tuple):
+            raise TypeError(f"{name} must be a tuple of metric names")
+
+        if any(not isinstance(metric, str) for metric in selection):
+            raise TypeError(f"{name} must contain only metric names (strings)")
+
+        unknown = set(selection) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported metrics in {name}: {sorted(unknown)}")
+
+        if len(selection) != len(set(selection)):
+            raise ValueError(f"{name} cannot contain duplicate metrics")
 
     def __post_init__(self) -> None:
         # Frozen dataclasses are only shallowly immutable
@@ -1202,3 +1242,27 @@ class Settings:
                     "supported for RMSE and MAE."
                 )
 
+        for name, allowed in (
+            ("metrics_train", DETERMINISTIC_METRICS),
+            ("metrics_validation", EVALUATION_METRICS),
+            ("metrics_validation_physical", PHYSICAL_METRICS),
+            ("metrics_test", EVALUATION_METRICS),
+        ):
+            self.validate_metric_selection(
+                name,
+                getattr(self, name),
+                allowed,
+            )
+
+        if self.validation_monitor != "loss":
+            name = (
+                "metrics_validation_physical"
+                if self.validation_monitor_space == "physical"
+                else "metrics_validation"
+            )
+
+            if self.validation_monitor not in getattr(self, name):
+                raise ValueError(
+                    f"validation_monitor={self.validation_monitor!r} "
+                    f"must be included in {name}"
+                )

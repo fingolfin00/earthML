@@ -1,7 +1,7 @@
 from dataclasses import asdict, astuple, dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 import pandas as pd
 import torch
@@ -232,3 +232,73 @@ class ClimPeriod(StrEnum):
 class TimeDimBasis(StrEnum):
     TARGET = "target_time"
     REFERENCE = "reference_time"
+
+# ================================
+# Neural metrics
+# ================================
+
+DeterministicMetric = Literal[
+    "bias",
+    "mae",
+    "rmse",
+    "crmse",
+    "std_ratio",
+    "tcc",
+    "scc",
+]
+
+BaselineMetric = Literal[
+    "rmse_skill",
+    "mae_skill",
+    "degradation_fraction",
+]
+
+EvaluationMetric = DeterministicMetric | BaselineMetric
+
+PhysicalMetric = Literal[
+    "bias",
+    "mae",
+    "rmse",
+    "crmse",
+] | BaselineMetric
+
+DETERMINISTIC_METRICS = frozenset(get_args(DeterministicMetric))
+BASELINE_METRICS = frozenset(get_args(BaselineMetric))
+EVALUATION_METRICS = DETERMINISTIC_METRICS | BASELINE_METRICS
+PHYSICAL_METRICS = frozenset({"bias", "mae", "rmse", "crmse"}) | BASELINE_METRICS
+
+DEFAULT_METRICS_TRAIN: tuple[DeterministicMetric, ...] = (
+    "bias",
+    "mae",
+    "rmse",
+    "crmse",
+    "std_ratio",
+    "tcc",
+)
+
+DEFAULT_METRICS_VALIDATION: tuple[EvaluationMetric, ...] = (
+    *DEFAULT_METRICS_TRAIN,
+    "scc",
+    "rmse_skill",
+    "mae_skill",
+    "degradation_fraction",
+)
+
+DEFAULT_METRICS_VALIDATION_PHYSICAL: tuple[PhysicalMetric, ...] = (
+    "bias",
+    "mae",
+    "rmse",
+    "crmse",
+    "rmse_skill",
+    "mae_skill",
+    "degradation_fraction",
+)
+
+DEFAULT_METRICS_TEST = DEFAULT_METRICS_VALIDATION
+
+METRIC_SELECTION_FIELDS = frozenset({
+    "metrics_train",
+    "metrics_validation",
+    "metrics_validation_physical",
+    "metrics_test",
+})

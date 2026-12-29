@@ -35,14 +35,27 @@ from .datasets import (
     subset_dataset,
 )
 from .definitions import (
+    BASELINE_METRICS,
+    DEFAULT_METRICS_TEST,
+    DEFAULT_METRICS_TRAIN,
+    DEFAULT_METRICS_VALIDATION,
+    DEFAULT_METRICS_VALIDATION_PHYSICAL,
+    DETERMINISTIC_METRICS,
+    EVALUATION_METRICS,
+    METRIC_SELECTION_FIELDS,
+    PHYSICAL_METRICS,
     AggFieldName,
+    BaselineMetric,
     ClimPeriod,
     DataSelection,
+    DeterministicMetric,
     Dims,
+    EvaluationMetric,
     FieldName,
     Leadtime,
     LeadtimeUnit,
     NormalizationMode,
+    PhysicalMetric,
     Region,
     RegionName,
     RunDims,
@@ -73,20 +86,20 @@ __all__ = [
     "ClimPeriod",
     "DataSelection",
     "Dims",
-    # literals
+    # Literals
     "FieldName",
-    # fields
+    # Fields
     "Fields",
     "Leadtime",
     "LeadtimeUnit",
     "NormalizationMode",
-    # dataclasses
+    # Dataclasses
     "Region",
     "RegionName",
     "RunDims",
     "Settings",
     "SplitStrategy",
-    # types
+    # Types
     "T_Xarray",
     "TargetMode",
     "TimeDimBasis",
@@ -96,22 +109,22 @@ __all__ = [
     "ValidationMonitorSpace",
     "Variable",
     "VariableName",
-    # aggregation utils
+    # Aggregation utils
     "aggregate_leadtime_da",
     "aggregate_leadtime_da_dayweighted",
     "aggregate_leadtime_ds",
     "aggregate_leadtime_ds_dayweighted",
     "atomic_write_text",
-    # climatology
+    # Climatology
     "calculate_climatology",
     "calculate_save_and_subset_climatologies",
     "clim_group_dims",
-    # coords utils
+    # Coords utils
     "ensure_time_coord",
-    # persistence
+    # Persistence
     "file_lock",
     "get_and_subset_datasets",
-    # config utils
+    # Config utils
     "get_experiment_configs",
     "get_physical_anomaly_fields",
     "get_physical_climatological_baseline",
@@ -121,16 +134,30 @@ __all__ = [
     "normalize_lon_range",
     "open_nc",
     "open_nc_var",
-    # opening and saving utils
+    # Opening and saving utils
     "open_zarr",
     "open_zarr_var",
     "safe_chunk_spec",
     "save_zarr",
     "select_clim_for_time",
     "select_leadtimes",
-    # dataset utils
+    # Dataset utils
     "select_target_for_lead",
     "select_time_range",
     "stack_hour_clim",
     "subset_dataset",
+    # Neural metrics
+    "BaselineMetric",
+    "DeterministicMetric",
+    "EvaluationMetric",
+    "PhysicalMetric",
+    "BASELINE_METRICS",
+    "DETERMINISTIC_METRICS",
+    "EVALUATION_METRICS",
+    "PHYSICAL_METRICS",
+    "DEFAULT_METRICS_TRAIN",
+    "DEFAULT_METRICS_VALIDATION",
+    "DEFAULT_METRICS_VALIDATION_PHYSICAL",
+    "DEFAULT_METRICS_TEST",
+    "METRIC_SELECTION_FIELDS",
 ]
