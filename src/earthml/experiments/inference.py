@@ -620,17 +620,25 @@ def _core_inference(
         trainer = None
         try:
             template_model = build_net(name=s.net_name, **net_kwargs)
+
             model = type(template_model).load_from_checkpoint(
                 checkpoint,
                 strict=False,
                 **net_kwargs,
             ).to(device)
+
             del template_model
+
+            lon_dim = train_dataset.target_ds.earthml.guessed_dims.longitude
+            longitudes = torch.as_tensor(
+                train_dataset.target_ds[lon_dim].values,
+            )
 
             model.configure_metrics(
                 metrics_train=s.metrics_train,
                 metrics_validation=s.metrics_validation,
                 metrics_test=s.metrics_test,
+                longitudes=longitudes,
             )
 
             model.channels_last = options.channels_last and device.type == "cuda"

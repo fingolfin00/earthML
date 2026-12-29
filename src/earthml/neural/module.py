@@ -34,6 +34,7 @@ from .metrics import (
     MaskedCRMSE,
     MaskedGeoBias,
     MaskedGeoCRMSE,
+    MaskedGeoGradientRMSE,
     MaskedGeoMAE,
     MaskedGeoMAESkill,
     MaskedGeoRMSE,
@@ -270,6 +271,9 @@ class EarthMLLightningModule(L.LightningModule):
             persistent=True,
         )
 
+        # Each gradient metric owns its device buffers
+        self.metric_longitudes: torch.Tensor | None = None
+
         self.configure_metrics()
         self.register_load_state_dict_pre_hook(
             self._reconcile_metric_buffers,
@@ -312,12 +316,21 @@ class EarthMLLightningModule(L.LightningModule):
             if name in BASELINE_METRICS:
                 continue
 
-            plain, geographic = factories[name]
-            metric = (
-                plain()
-                if latitudes is None
-                else geographic(latitudes)
-            )
+            if name == "grad_rmse":
+                if latitudes is None or self.metric_longitudes is None:
+                    raise ValueError("grad_rmse requires latitude and longitude coordinates")
+
+                metric = MaskedGeoGradientRMSE(
+                    latitudes,
+                    self.metric_longitudes,
+                )
+            else:
+                plain, geographic = factories[name]
+                metric = (
+                    plain()
+                    if latitudes is None
+                    else geographic(latitudes)
+                )
 
             # These buffers are derived from metric_latitudes. Keep legacy
             # persistent buffers for the original normalized metric keys.
@@ -348,8 +361,12 @@ class EarthMLLightningModule(L.LightningModule):
         metrics_train: tuple[str, ...] = DEFAULT_METRICS_TRAIN,
         metrics_validation: tuple[str, ...] = DEFAULT_METRICS_VALIDATION,
         metrics_test: tuple[str, ...] = DEFAULT_METRICS_TEST,
+        longitudes: torch.Tensor | None = None,
     ) -> None:
         """Configure normalized deterministic collections before fitting/testing"""
+
+        if longitudes is not None:
+            self.metric_longitudes = torch.as_tensor(longitudes).detach().cpu()
 
         Settings.validate_metric_selection(
             "metrics_train",
@@ -1010,6 +1027,7 @@ class EarthMLLightningModule(L.LightningModule):
             "mae": "MAE",
             "rmse": "RMSE",
             "crmse": "cRMSE",
+            "grad_rmse": "Gradient RMSE",
             "std_ratio": "Std ratio",
             "tcc": "TCC",
             "scc": "SCC",
@@ -1026,13 +1044,18 @@ class EarthMLLightningModule(L.LightningModule):
                 continue
 
             values = collection.compute()
-            summary = ", ".join(
-                f"{label}: {float(values[f'test_{name}']):.4f}"
-                for name, label in labels.items()
-                if f"test_{name}" in values
-            )
+            summary = []
 
-            logger.info("%s - %s", heading, summary)
+            for name, label in labels.items():
+                key = f"test_{name}"
+
+                if key not in values:
+                    continue
+
+                format_spec = ".4e" if name == "grad_rmse" else ".4f"
+                summary.append(f"{label}: {float(values[key]):{format_spec}}")
+
+            logger.info("%s - %s", heading, ", ".join(summary))
 
         if not self.test_step_outputs:
             raise RuntimeError("Testing produced no prediction batches")

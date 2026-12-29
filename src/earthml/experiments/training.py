@@ -367,7 +367,7 @@ def _core_train(
                 )
 
             if resume_checkpoint is not None:
-                # A checkpoint must keep the fitted statistics it was trained with. Missing or corrupt statistics are not a fresh fit
+                # A checkpoint must keep the fitted statistics it was trained with
                 for path in (artifacts.normalize_input, artifacts.normalize_target):
                     if not path.is_file():
                         raise FileNotFoundError(
@@ -410,11 +410,17 @@ def _core_train(
                 train_datamodule.val_dataset.transform_x = normalize_input
                 train_datamodule.val_dataset.transform_y = normalize_target
 
-            # Metric selection is independent of checkpoint monitoring.
+            # Metric selection is independent of checkpoint monitoring
+            lon_dim = train_dataset.target_ds.earthml.guessed_dims.longitude
+            longitudes = torch.as_tensor(
+                train_dataset.target_ds[lon_dim].values,
+            )
+
             model.configure_metrics(
                 metrics_train=s.metrics_train,
                 metrics_validation=s.metrics_validation,
                 metrics_test=s.metrics_test,
+                longitudes=longitudes,
             )
 
             validation_dataset = train_datamodule.val_dataset

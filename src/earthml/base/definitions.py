@@ -245,6 +245,7 @@ DeterministicMetric = Literal[
     "std_ratio",
     "tcc",
     "scc",
+    "grad_rmse",
 ]
 
 BaselineMetric = Literal[
@@ -260,12 +261,13 @@ PhysicalMetric = Literal[
     "mae",
     "rmse",
     "crmse",
+    "grad_rmse",
 ] | BaselineMetric
 
 DETERMINISTIC_METRICS = frozenset(get_args(DeterministicMetric))
 BASELINE_METRICS = frozenset(get_args(BaselineMetric))
 EVALUATION_METRICS = DETERMINISTIC_METRICS | BASELINE_METRICS
-PHYSICAL_METRICS = frozenset({"bias", "mae", "rmse", "crmse"}) | BASELINE_METRICS
+PHYSICAL_METRICS = frozenset({"bias", "mae", "rmse", "crmse", "grad_rmse"}) | BASELINE_METRICS
 
 DEFAULT_METRICS_TRAIN: tuple[DeterministicMetric, ...] = (
     "bias",

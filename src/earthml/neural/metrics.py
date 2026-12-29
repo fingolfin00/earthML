@@ -9,6 +9,8 @@ from torchmetrics import Metric
 # Internal functional utilities
 # ==========================================================
 
+EARTH_RADIUS_M = 6_371_000.0
+
 Dim = int | tuple[int, ...] | None
 
 
@@ -643,6 +645,227 @@ def masked_geo_std_ratio(
         )
     )
 
+# ==========================================================
+# Horizontal gradients
+# ==========================================================
+
+def _gradient_coordinates(
+    latitudes: torch.Tensor,
+    longitudes: torch.Tensor,
+    periodic_longitude: bool | None,
+) -> tuple[torch.Tensor, torch.Tensor, float, bool]:
+    """Validate coordinates and determine longitude boundary conditions"""
+
+    # Coordinate checks run on CPU, once at metric initialization.
+    latitudes = torch.as_tensor(latitudes).detach().cpu().double()
+    longitudes = torch.as_tensor(longitudes).detach().cpu().double()
+
+    for name, coordinates in (
+        ("latitudes", latitudes),
+        ("longitudes", longitudes),
+    ):
+        if coordinates.ndim != 1 or coordinates.numel() < 3:
+            raise ValueError(f"Gradient metrics require at least 3 {name}")
+
+        if not torch.isfinite(coordinates).all():
+            raise ValueError(f"Gradient metric {name} must be finite")
+
+        spacing = coordinates.diff()
+
+        if not ((spacing > 0).all() or (spacing < 0).all()):
+            raise ValueError(f"Gradient metric {name} must be strictly monotonic")
+
+    if (latitudes.abs() > 90).any():
+        raise ValueError("Latitudes must lie in [-90, 90]")
+
+    lon_spacing = longitudes.diff().abs()
+    dlon = float(torch.quantile(lon_spacing, 0.5))
+
+    if not torch.allclose(
+        lon_spacing,
+        torch.full_like(lon_spacing, dlon),
+        rtol=1e-5,
+        atol=1e-8,
+    ):
+        raise ValueError("Horizontal gradient requires regular longitude spacing")
+
+    if periodic_longitude is None:
+        coverage = float(longitudes.max() - longitudes.min()) + dlon
+        periodic_longitude = abs(coverage - 360.0) <= dlon * 0.1
+
+    return latitudes, longitudes, dlon, periodic_longitude
+
+
+def _horizontal_gradient(
+    x: torch.Tensor,
+    latitudes: torch.Tensor,
+    longitudes: torch.Tensor,
+    dlon: float,
+    periodic_longitude: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Horizontal gradient components in field units per metre (N,C,H,W)"""
+
+    if x.ndim != 4:
+        raise ValueError("Horizontal gradient expects tensors shaped (N, C, H, W)")
+
+    if x.shape[-2:] != (latitudes.numel(), longitudes.numel()):
+        raise ValueError("Gradient coordinates do not match tensor spatial shape")
+
+    latitudes = latitudes.to(device=x.device, dtype=x.dtype)
+    longitudes = longitudes.to(device=x.device, dtype=x.dtype)
+
+    meters_per_degree = EARTH_RADIUS_M * math.pi / 180.0
+
+    grad_y = torch.gradient(
+        x,
+        spacing=(latitudes,),
+        dim=(-2,),
+        edge_order=2,
+    )[0] / meters_per_degree
+
+    if periodic_longitude:
+        grad_x = (
+            x.roll(-1, dims=-1) - x.roll(1, dims=-1)
+        ) / (2.0 * dlon)
+    else:
+        grad_x = torch.gradient(
+            x,
+            spacing=(longitudes,),
+            dim=(-1,),
+            edge_order=2,
+        )[0]
+
+    cos_lat = torch.cos(torch.deg2rad(latitudes)).view(1, 1, -1, 1)
+    valid_lat = cos_lat.abs() > 1e-6
+
+    meters_per_degree_lon = torch.where(
+        valid_lat,
+        meters_per_degree * cos_lat,
+        torch.ones_like(cos_lat),
+    )
+
+    grad_x = (grad_x / meters_per_degree_lon).masked_fill(
+        ~valid_lat,
+        torch.nan,
+    )
+
+    return grad_x, grad_y
+
+
+def _masked_gradient_squared_error(
+    preds: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    latitudes: torch.Tensor,
+    longitudes: torch.Tensor,
+    dlon: float,
+    periodic_longitude: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Squared vector gradient error and validity of its spatial stencil"""
+
+    if preds.shape != target.shape:
+        raise ValueError("preds and target must have the same shape")
+
+    valid = expand_mask_to(preds, mask)
+    valid = valid & torch.isfinite(preds) & torch.isfinite(target)
+
+    # Missing neighbours must not produce artificial gradients at mask edges.
+    error = (preds - target).masked_fill(~valid, torch.nan)
+
+    grad_x, grad_y = _horizontal_gradient(
+        error,
+        latitudes,
+        longitudes,
+        dlon,
+        periodic_longitude,
+    )
+
+    valid = valid & torch.isfinite(grad_x) & torch.isfinite(grad_y)
+
+    squared_error = (
+        grad_x.square() + grad_y.square()
+    ).masked_fill(~valid, 0.0)
+
+    return squared_error, valid
+
+
+def masked_gradient_rmse(
+    preds: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    latitudes: torch.Tensor,
+    longitudes: torch.Tensor,
+    dim: Dim = None,
+    *,
+    periodic_longitude: bool | None = None,
+) -> torch.Tensor:
+    """RMSE of horizontal vector gradients, with equal grid-cell weights"""
+
+    latitudes, longitudes, dlon, periodic_longitude = _gradient_coordinates(
+        latitudes,
+        longitudes,
+        periodic_longitude,
+    )
+
+    dtype = torch.float64 if preds.dtype == torch.float64 else torch.float32
+
+    squared_error, valid = _masked_gradient_squared_error(
+        preds.to(dtype=dtype),
+        target.to(dtype=dtype),
+        mask,
+        latitudes,
+        longitudes,
+        dlon,
+        periodic_longitude,
+    )
+
+    return torch.sqrt(
+        _masked_weighted_mean(
+            squared_error,
+            valid,
+            dim=dim,
+        )
+    )
+
+
+def masked_geo_gradient_rmse(
+    preds: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    latitudes: torch.Tensor,
+    longitudes: torch.Tensor,
+    dim: Dim = None,
+    *,
+    periodic_longitude: bool | None = None,
+) -> torch.Tensor:
+    """Cosine-latitude-weighted RMSE of horizontal vector gradients"""
+
+    latitudes, longitudes, dlon, periodic_longitude = _gradient_coordinates(
+        latitudes,
+        longitudes,
+        periodic_longitude,
+    )
+
+    dtype = torch.float64 if preds.dtype == torch.float64 else torch.float32
+
+    squared_error, valid = _masked_gradient_squared_error(
+        preds.to(dtype=dtype),
+        target.to(dtype=dtype),
+        mask,
+        latitudes,
+        longitudes,
+        dlon,
+        periodic_longitude,
+    )
+
+    return torch.sqrt(
+        _masked_weighted_mean(
+            squared_error,
+            valid,
+            weights=latitude_weights(squared_error, latitudes).clamp_min(0.0),
+            dim=dim,
+        )
+    )
 
 # ==========================================================
 # Spatial patch metrics
@@ -1388,6 +1611,114 @@ class MaskedGeoMAE(MaskedMAE):
             latitudes=latitudes,
         )
 
+# ==========================================================
+# Horizontal gradient RMSE
+# ==========================================================
+
+class MaskedGradientRMSE(_MaskedMetric):
+    """Epoch RMSE of horizontal vector gradients in field units per meter"""
+
+    is_differentiable = False
+    higher_is_better = False
+
+    sum_squared_error: torch.Tensor
+    weight_sum: torch.Tensor
+
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+        longitudes: torch.Tensor,
+        *,
+        periodic_longitude: bool | None = None,
+        geographic: bool = False,
+    ) -> None:
+        latitudes, longitudes, dlon, periodic_longitude = _gradient_coordinates(
+            latitudes,
+            longitudes,
+            periodic_longitude,
+        )
+
+        super().__init__(
+            latitudes=latitudes if geographic else None,
+        )
+
+        # All grid geometry is derived, not learned or checkpointed
+        self.register_buffer(
+            "latitude_weights",
+            self.latitude_weights,
+            persistent=False,
+        )
+        self.register_buffer(
+            "latitudes",
+            latitudes.float(),
+            persistent=False,
+        )
+        self.register_buffer(
+            "longitudes",
+            longitudes.float(),
+            persistent=False,
+        )
+
+        self.dlon = dlon
+        self.periodic_longitude = periodic_longitude
+
+        self.add_state(
+            "sum_squared_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+        self.add_state(
+            "weight_sum",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+    def update(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        dtype = self.sum_squared_error.dtype
+
+        squared_error, valid = _masked_gradient_squared_error(
+            preds.to(dtype=dtype),
+            target.to(dtype=dtype),
+            mask,
+            self.latitudes,
+            self.longitudes,
+            self.dlon,
+            self.periodic_longitude,
+        )
+
+        weights = self._weights(
+            squared_error,
+            valid,
+        ).clamp_min(0.0)
+
+        self.sum_squared_error += (squared_error * weights).sum()
+        self.weight_sum += weights.sum()
+
+    def compute(self) -> torch.Tensor:
+        return torch.sqrt(
+            self.sum_squared_error / self.weight_sum
+        )
+
+
+class MaskedGeoGradientRMSE(MaskedGradientRMSE):
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+        longitudes: torch.Tensor,
+        *,
+        periodic_longitude: bool | None = None,
+    ) -> None:
+        super().__init__(
+            latitudes,
+            longitudes,
+            periodic_longitude=periodic_longitude,
+            geographic=True,
+        )
 
 # ==========================================================
 # Baseline-dependent metrics
