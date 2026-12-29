@@ -716,7 +716,7 @@ class EarthMLLightningModule(L.LightningModule):
 
         for name, value in components.items():
             self.log(
-                f"{stage}_{name}",
+                f"loss_components/{stage}/{name}",
                 value,
                 on_step=False,
                 on_epoch=True,
