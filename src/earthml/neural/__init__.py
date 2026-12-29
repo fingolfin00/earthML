@@ -15,6 +15,8 @@ from .fields import (
 from .losses import build_loss
 from .metrics import (
     MaskedBias,
+    MaskedCRMSE,
+    MaskedGeoCRMSE,
     MaskedMAE,
     MaskedMSE,
     MaskedRMSE,
@@ -77,6 +79,8 @@ __all__ = [
     "LearningRateChangePrinter",
     # TorchMetrics
     "MaskedBias",
+    "MaskedCRMSE",
+    "MaskedGeoCRMSE",
     "MaskedMAE",
     "MaskedMSE",
     "MaskedRMSE",

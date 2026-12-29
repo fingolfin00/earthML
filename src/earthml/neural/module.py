@@ -19,7 +19,9 @@ from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
     expand_mask_to,
     MaskedBias,
+    MaskedCRMSE,
     MaskedGeoBias,
+    MaskedGeoCRMSE,
     MaskedGeoMAE,
     MaskedGeoRMSE,
     MaskedGeoSpatialCorr,
@@ -279,6 +281,7 @@ class EarthMLLightningModule(L.LightningModule):
                     "bias": MaskedBias(),
                     "mae": MaskedMAE(),
                     "rmse": MaskedRMSE(),
+                    "crmse": MaskedCRMSE(),
                     "std_ratio": MaskedStdRatio(),
                     "tcc": MaskedTemporalCorr(),
                 }
@@ -289,6 +292,7 @@ class EarthMLLightningModule(L.LightningModule):
                     "bias": MaskedBias(),
                     "mae": MaskedMAE(),
                     "rmse": MaskedRMSE(),
+                    "crmse": MaskedCRMSE(),
                     "std_ratio": MaskedStdRatio(),
                     "tcc": MaskedTemporalCorr(),
                     "scc": MaskedSpatialCorr(),
@@ -308,6 +312,9 @@ class EarthMLLightningModule(L.LightningModule):
                     "rmse": MaskedGeoRMSE(
                         latitudes,
                     ),
+                    "crmse": MaskedGeoCRMSE(
+                        latitudes,
+                    ),
                     "std_ratio": MaskedGeoStdRatio(
                         latitudes,
                     ),
@@ -328,6 +335,9 @@ class EarthMLLightningModule(L.LightningModule):
                     "rmse": MaskedGeoRMSE(
                         latitudes,
                     ),
+                    "crmse": MaskedGeoCRMSE(
+                        latitudes,
+                    ),
                     "std_ratio": MaskedGeoStdRatio(
                         latitudes,
                     ),
@@ -345,8 +355,16 @@ class EarthMLLightningModule(L.LightningModule):
             prefix="train_",
         )
 
-        self.val_metrics = base_metrics.clone(
+        self.val_metrics = test_metrics.clone(
             prefix="val_",
+        )
+
+        # Do not introduce a new required checkpoint buffer.
+        val_scc = self.val_metrics["scc"]
+        val_scc.register_buffer(
+            "latitude_weights",
+            val_scc.latitude_weights,
+            persistent=False,
         )
 
         self.test_metrics = test_metrics
@@ -356,7 +374,7 @@ class EarthMLLightningModule(L.LightningModule):
         normalize_target: Normalize,
     ) -> None:
         """
-        Configure physical-space RMSE and MAE for validation.
+        Configure physical-space error metrics for validation.
 
         Sample-dependent statistics are supplied by the validation batch.
         """
@@ -368,16 +386,24 @@ class EarthMLLightningModule(L.LightningModule):
 
         if self.metric_latitudes is None:
             metrics = {
+                "bias": MaskedBias(),
                 "rmse": MaskedRMSE(),
                 "mae": MaskedMAE(),
+                "crmse": MaskedCRMSE(),
             }
 
         else:
             metrics = {
+                "bias": MaskedGeoBias(
+                    self.metric_latitudes,
+                ),
                 "rmse": MaskedGeoRMSE(
                     self.metric_latitudes,
                 ),
                 "mae": MaskedGeoMAE(
+                    self.metric_latitudes,
+                ),
+                "crmse": MaskedGeoCRMSE(
                     self.metric_latitudes,
                 ),
             }
@@ -403,7 +429,7 @@ class EarthMLLightningModule(L.LightningModule):
         target_kwargs: dict[str, torch.Tensor] | None = None,
     ) -> None:
         """
-        Evaluate RMSE and MAE in physical target units.
+        Evaluate error metrics in physical target units.
 
         Additive components used to reconstruct physical
         forecasts cancel when computing prediction errors.
@@ -768,6 +794,7 @@ class EarthMLLightningModule(L.LightningModule):
                 "Bias: %.4f, "
                 "MAE: %.4f, "
                 "RMSE: %.4f, "
+                "cRMSE: %.4f, "
                 "Std ratio: %.4f, "
                 "TCC: %.4f, "
                 "SCC: %.4f"
@@ -775,15 +802,14 @@ class EarthMLLightningModule(L.LightningModule):
             test_metrics["test_bias"],
             test_metrics["test_mae"],
             test_metrics["test_rmse"],
+            test_metrics["test_crmse"],
             test_metrics["test_std_ratio"],
             test_metrics["test_tcc"],
             test_metrics["test_scc"],
         )
 
         if not self.test_step_outputs:
-            raise RuntimeError(
-                "Testing produced no prediction batches."
-            )
+            raise RuntimeError("Testing produced no prediction batches")
 
         self.test_preds = torch.cat(
             [

@@ -1253,6 +1253,114 @@ class MaskedGeoRMSE(MaskedGeoMSE):
             super().compute()
         )
 
+# ==========================================================
+# Centred RMSE
+# ==========================================================
+
+class MaskedCRMSE(_MaskedMetric):
+    """RMSE after removing the global weighted mean error over an epoch"""
+
+    is_differentiable = False
+    higher_is_better = False
+
+    sum_error: torch.Tensor
+    sum_squared_error: torch.Tensor
+    weight_sum: torch.Tensor
+
+    def __init__(
+        self,
+        *,
+        latitudes: torch.Tensor | None = None,
+    ) -> None:
+        super().__init__(
+            latitudes=latitudes,
+        )
+
+        # Derived from coordinates, not learned model weights
+        self.register_buffer(
+            "latitude_weights",
+            self.latitude_weights,
+            persistent=False,
+        )
+
+        self.add_state(
+            "sum_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+        self.add_state(
+            "sum_squared_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+        self.add_state(
+            "weight_sum",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+    def update(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        if preds.shape != target.shape:
+            raise ValueError(
+                f"preds and target must have the same shape, "
+                f"got {preds.shape} and {target.shape}"
+            )
+
+        # Avoid accumulating squared errors in reduced precision
+        dtype = self.sum_error.dtype
+        preds = preds.to(dtype=dtype)
+        target = target.to(dtype=dtype)
+
+        valid = expand_mask_to(
+            preds,
+            mask,
+        )
+
+        weights = self._weights(
+            preds,
+            valid,
+        )
+
+        error = (preds - target).masked_fill(
+            ~valid,
+            0.0,
+        )
+
+        self.sum_error += (
+            error * weights
+        ).sum()
+
+        self.sum_squared_error += (
+            error.square() * weights
+        ).sum()
+
+        self.weight_sum += weights.sum()
+
+    def compute(self) -> torch.Tensor:
+        bias = self.sum_error / self.weight_sum
+        mse = self.sum_squared_error / self.weight_sum
+
+        # A small negative variance can arise from roundoff.
+        return torch.sqrt(
+            (mse - bias.square()).clamp_min(0.0)
+        )
+
+
+class MaskedGeoCRMSE(MaskedCRMSE):
+    def __init__(
+        self,
+        latitudes: torch.Tensor,
+    ) -> None:
+        super().__init__(
+            latitudes=latitudes,
+        )
 
 # ==========================================================
 # MAE
