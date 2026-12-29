@@ -43,12 +43,14 @@ from .metrics import (
     MaskedGeoSpatialDegradationFraction,
     MaskedGeoStdRatio,
     MaskedGeoTemporalCorr,
+    MaskedHighFreqPowerRatio,
     MaskedMAE,
     MaskedMAESkill,
     MaskedRMSE,
     MaskedRMSESkill,
     MaskedSpatialCorr,
     MaskedSpatialDegradationFraction,
+    MaskedSpectralPowerError,
     MaskedStdRatio,
     MaskedTemporalCorr,
 )
@@ -307,6 +309,8 @@ class EarthMLLightningModule(L.LightningModule):
             "std_ratio": (MaskedStdRatio, MaskedGeoStdRatio),
             "tcc": (MaskedTemporalCorr, MaskedGeoTemporalCorr),
             "scc": (MaskedSpatialCorr, MaskedGeoSpatialCorr),
+            "spectral_power_error": (MaskedSpectralPowerError, None),
+            "high_freq_power_ratio": (MaskedHighFreqPowerRatio, None),
         }
 
         metrics = {}
@@ -328,7 +332,7 @@ class EarthMLLightningModule(L.LightningModule):
                 plain, geographic = factories[name]
                 metric = (
                     plain()
-                    if latitudes is None
+                    if latitudes is None or geographic is None
                     else geographic(latitudes)
                 )
 
@@ -1028,6 +1032,8 @@ class EarthMLLightningModule(L.LightningModule):
             "rmse": "RMSE",
             "crmse": "cRMSE",
             "grad_rmse": "Gradient RMSE",
+            "spectral_power_error": "Spectral power error",
+            "high_freq_power_ratio": "High-frequency power ratio",
             "std_ratio": "Std ratio",
             "tcc": "TCC",
             "scc": "SCC",

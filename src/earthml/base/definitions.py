@@ -246,6 +246,8 @@ DeterministicMetric = Literal[
     "tcc",
     "scc",
     "grad_rmse",
+    "spectral_power_error",
+    "high_freq_power_ratio",
 ]
 
 BaselineMetric = Literal[

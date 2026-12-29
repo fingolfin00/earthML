@@ -868,6 +868,92 @@ def masked_geo_gradient_rmse(
     )
 
 # ==========================================================
+# Spatial power spectra
+# ==========================================================
+
+def masked_radial_power_spectra(
+    preds: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    n_bins: int = 30,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Paired radial FFT power for (N, C, H, W) fields.
+
+    Remove the spatial mean over the common valid domain, zero-fill
+    masked cells, apply a separable Hann window and exclude DC power.
+    Frequencies are grid-relative, normalized by the largest radial
+    FFT frequency. Bin powers are sums, not normalized fractions.
+    """
+    if preds.shape != target.shape or preds.ndim != 4:
+        raise ValueError("Expected matching (N, C, H, W) fields")
+
+    if n_bins < 2:
+        raise ValueError("n_bins must be at least 2")
+
+    height, width = preds.shape[-2:]
+
+    if min(height, width) < 3:
+        raise ValueError("Spectral metrics require at least a 3 x 3 grid")
+
+    dtype = torch.float64 if preds.dtype == torch.float64 else torch.float32
+    preds = preds.to(dtype=dtype)
+    target = target.to(dtype=dtype)
+
+    # Use the same support for both spectra. Nonfinite predictions at
+    # valid target cells propagate rather than improving the metric.
+    valid = expand_mask_to(target, mask) & torch.isfinite(target)
+    count = valid.sum(dim=(-2, -1), keepdim=True)
+
+    window_y = torch.hann_window(
+        height,
+        periodic=False,
+        dtype=dtype,
+        device=preds.device,
+    )
+    window_x = torch.hann_window(
+        width,
+        periodic=False,
+        dtype=dtype,
+        device=preds.device,
+    )
+    window = window_y[:, None] * window_x[None, :]
+
+    ky = torch.fft.fftfreq(height, dtype=dtype, device=preds.device)
+    kx = torch.fft.rfftfreq(width, dtype=dtype, device=preds.device)
+    radial_k = torch.sqrt(ky[:, None].square() + kx[None, :].square())
+    radial_k = radial_k / radial_k.max()
+
+    # Recover the full FFT power from its nonredundant real-input half.
+    multiplicity = torch.full_like(kx, 2.0)
+    multiplicity[0] = 1.0
+
+    if width % 2 == 0:
+        multiplicity[-1] = 1.0
+
+    # Include the largest radial frequency in the final bin.
+    bins = (radial_k * n_bins).long().clamp_max(n_bins - 1).flatten()
+    bins = bins.expand(preds.shape[0], preds.shape[1], -1)
+
+    spectra = []
+
+    for field in (preds, target):
+        field = field.masked_fill(~valid, 0.0)
+        mean = field.sum(dim=(-2, -1), keepdim=True) / count.clamp_min(1)
+        field = (field - mean).masked_fill(~valid, 0.0)
+        field = field * window
+
+        fft = torch.fft.rfft2(field, dim=(-2, -1))
+        power = (fft.real.square() + fft.imag.square()) * multiplicity
+        power = power.masked_fill(radial_k == 0, 0.0)
+        power = power.masked_fill(count < 2, 0.0)
+
+        spectrum = power.new_zeros((*power.shape[:2], n_bins))
+        spectrum.scatter_add_(-1, bins, power.flatten(start_dim=-2))
+        spectra.append(spectrum)
+
+    return spectra[0], spectra[1]
+
+# ==========================================================
 # Spatial patch metrics
 # ==========================================================
 
@@ -1719,6 +1805,89 @@ class MaskedGeoGradientRMSE(MaskedGradientRMSE):
             periodic_longitude=periodic_longitude,
             geographic=True,
         )
+
+# ==========================================================
+# Spatial spectral metrics
+# ==========================================================
+
+class MaskedSpectralPowerError(Metric):
+    """Relative L1 error of radial power, accumulated across fields.
+
+    The numerator sums absolute bin-power discrepancies before epoch
+    aggregation, so over- and underestimates cannot cancel. The denominator
+    is the total target non-DC power. Lower is better; zero is ideal.
+    """
+
+    is_differentiable = False
+    higher_is_better = False
+
+    sum_value: torch.Tensor
+    target_power: torch.Tensor
+
+    def __init__(self) -> None:
+        super().__init__()
+
+        self.add_state(
+            "sum_value",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+        self.add_state(
+            "target_power",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+    def _power_terms(
+        self,
+        pred_power: torch.Tensor,
+        target_power: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return (pred_power - target_power).abs().sum(), target_power.sum()
+
+    def update(
+        self,
+        preds: torch.Tensor,
+        target: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        pred_power, target_power = masked_radial_power_spectra(
+            preds,
+            target,
+            mask,
+        )
+
+        numerator, denominator = self._power_terms(
+            pred_power,
+            target_power,
+        )
+
+        self.sum_value += numerator
+        self.target_power += denominator
+
+    def compute(self) -> torch.Tensor:
+        return torch.where(
+            self.target_power > 0,
+            self.sum_value / self.target_power,
+            self.target_power.new_full((), float("nan")),
+        )
+
+
+class MaskedHighFreqPowerRatio(MaskedSpectralPowerError):
+    """Prediction / target power for normalized radial frequencies >= 0.5.
+
+    Uses the upper 15 of the 30 radial bins. One is ideal; neither
+    larger nor smaller is universally better.
+    """
+
+    higher_is_better = None
+
+    def _power_terms(
+        self,
+        pred_power: torch.Tensor,
+        target_power: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return pred_power[..., 15:].sum(), target_power[..., 15:].sum()
 
 # ==========================================================
 # Baseline-dependent metrics
