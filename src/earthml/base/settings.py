@@ -948,22 +948,6 @@ class Settings:
         check_literal("sample_target_std", Literal["input", "target"])
         check_literal("trainer_precision", TrainerPrecision)
 
-        if not isinstance(self.leadtime_unit, LeadtimeUnit):
-            try:
-                LeadtimeUnit(self.leadtime_unit)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"'leadtime_unit' must be one of {tuple(member.value for member in LeadtimeUnit)}, got {self.leadtime_unit!r}"
-                ) from exc
-
-        if not isinstance(self.clim_period, ClimPeriod):
-            try:
-                ClimPeriod(self.clim_period)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"'clim_period' must be one of {tuple(member.value for member in ClimPeriod)}, got {self.clim_period!r}"
-                ) from exc
-
         # ----------------------------------------------------------
         # Leadtimes and seasonal aggregation
         # ----------------------------------------------------------
