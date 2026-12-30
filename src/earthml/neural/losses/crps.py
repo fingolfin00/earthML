@@ -1,42 +1,34 @@
-
 import torch
 from torch import nn
 
 from ..metrics import expand_mask_to
 
-# -------------------------
-# EmpiricalCRPSLoss
-# -------------------------
+# ==========================================================
+# Empirical CRPS
+# ==========================================================
 
 class EmpiricalCRPSLoss(nn.Module):
     """
-    Empirical CRPS for ensemble predictions when realizations are packed into
-    an existing tensor dimension and y_true repeats the same target across realizations.
+    Empirical or fair CRPS for ensemble predictions.
 
-    Typical use:
-      - channel-packed ensemble:
-          y_pred, y_true: (N, C*R, H, W)
-          packed_dim=1, num_realizations=R
-          internally reshaped to (N, C, R, H, W)
+    Realizations are packed into an existing tensor dimension,
+    with realization as the fastest sub-index.
 
-      - time-packed ensemble:
-          y_pred, y_true: (N, C, T*R, H, W)
-          packed_dim=2, num_realizations=R
-          internally reshaped to (N, C, T, R, H, W)
+    Supported layouts include:
 
-    Assumptions:
-      - Along packed_dim, realizations are contiguous with R as the fastest sub-index.
-        This matches your dataset's reshape(..., C*R, ...) / reshape(..., T*R, ...) convention.
-      - y_true is duplicated across realizations along the packed dimension.
-      - mask is duplicated the same way.
+        Channel-packed:
+            (N, C * R, H, W)
 
-    CRPS at each target location:
-        mean_r |x_r - y| - 0.5 * mean_{r,s} |x_r - x_s|
+        Time-packed:
+            (N, C, T * R, H, W)
 
-    Final reduction:
-        masked mean over valid target elements,
-        optionally latitude-weighted like GeoWeightedMSELoss.
+    The target and validity mask must be identical across
+    realizations at each valid location.
+
+    The final reduction is a masked mean, optionally weighted
+    by cosine latitude.
     """
+
     def __init__(
         self,
         num_realizations: int,
@@ -44,70 +36,111 @@ class EmpiricalCRPSLoss(nn.Module):
         latitudes: torch.Tensor | None = None,
         eps: float = 1e-12,
         fair: bool = False,
-    ):
+    ) -> None:
         super().__init__()
+
         if num_realizations < 1:
-            raise ValueError("num_realizations must be >= 1")
+            raise ValueError("'num_realizations' must be >= 1")
+
+        if fair and num_realizations < 2:
+            raise ValueError("Fair CRPS requires at least two realizations")
+
+        if eps <= 0:
+            raise ValueError("'eps' must be positive")
+
         self.num_realizations = int(num_realizations)
         self.packed_dim = int(packed_dim)
         self.eps = float(eps)
         self.fair = bool(fair)
 
-        if latitudes is not None and not isinstance(latitudes, torch.Tensor):
-            latitudes = torch.tensor(latitudes, dtype=torch.float32)
-        self.register_buffer("latitudes", latitudes)
+        if latitudes is not None:
+            latitudes = torch.as_tensor(
+                latitudes,
+                dtype=torch.float32,
+            )
 
-    def _canonical_dim(self, ndim: int, dim: int) -> int:
+        self.register_buffer(
+            "latitudes",
+            latitudes,
+        )
+
+    # ----------------------------------------------------------
+    # Ensemble representation
+    # ----------------------------------------------------------
+
+    def _canonical_dim(
+        self,
+        ndim: int,
+        dim: int,
+    ) -> int:
         if dim < 0:
-            dim = ndim + dim
-        if dim < 0 or dim >= ndim:
+            dim += ndim
+
+        if not 0 <= dim < ndim:
             raise ValueError(f"Invalid dim={dim} for tensor with ndim={ndim}")
+
         return dim
 
-    def _unpack_realizations(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Split packed_dim of size base * R into (..., base, R, ...),
-        with R as the fastest sub-index.
-        """
-        pdim = self._canonical_dim(x.ndim, self.packed_dim)
-        D = x.shape[pdim]
-        R = self.num_realizations
+    def _unpack_realizations(
+        self,
+        x: torch.Tensor,
+    ) -> torch.Tensor:
+        pdim = self._canonical_dim(
+            x.ndim,
+            self.packed_dim,
+        )
 
-        if D % R != 0:
-            raise ValueError(
-                f"Size of packed_dim ({D}) must be divisible by num_realizations ({R})"
-            )
+        size = x.shape[pdim]
+        realizations = self.num_realizations
 
-        base = D // R
-        new_shape = (*x.shape[:pdim], base, R, *x.shape[pdim + 1:])
-        return x.reshape(new_shape)
+        if size % realizations != 0:
+            raise ValueError(f"Packed dimension size {size} is not divisible by {realizations}")
 
-    def _build_lat_weights(self, y_base: torch.Tensor) -> torch.Tensor:
-        """
-        Build latitude weights broadcastable to y_base.
-        Follows your existing convention:
-          - 4D: (N,C,H,W)   -> lat axis = 2
-          - 5D: (N,C,T,H,W) -> lat axis = 3
-        """
+        return x.unflatten(
+            pdim,
+            (
+                size // realizations,
+                realizations,
+            ),
+        )
+
+    # ----------------------------------------------------------
+    # Geographical weights
+    # ----------------------------------------------------------
+
+    def _build_lat_weights(
+        self,
+        x: torch.Tensor,
+    ) -> torch.Tensor:
         if self.latitudes is None:
-            return torch.ones_like(y_base, dtype=y_base.dtype, device=y_base.device)
+            return torch.ones_like(x)
 
-        if y_base.ndim not in (4, 5):
-            raise ValueError(
-                "Latitude weighting supports y_base with ndim 4 or 5: "
-                "(N,C,H,W) or (N,C,T,H,W)"
-            )
+        if x.ndim not in (4, 5):
+            raise ValueError("Latitude weighting requires a 4D or 5D tensor")
 
-        lat = self.latitudes.to(dtype=y_base.dtype, device=y_base.device)
-        lat_axis = 2 if y_base.ndim == 4 else 3
-        H = y_base.shape[lat_axis]
-        if lat.numel() != H:
-            raise ValueError(f"latitudes length {lat.numel()} != H {H}")
+        latitudes = self.latitudes.to(
+            device=x.device,
+            dtype=x.dtype,
+        )
 
-        w_lat = torch.cos(torch.deg2rad(lat))
-        w = w_lat.view(1, 1, H, 1) if y_base.ndim == 4 else w_lat.view(1, 1, 1, H, 1)
+        if latitudes.numel() != x.shape[-2]:
+            raise ValueError(f"Latitude count {latitudes.numel()} does not match grid height {x.shape[-2]}")
 
-        return w.expand_as(y_base)
+        weights = torch.cos(
+            torch.deg2rad(latitudes)
+        ).clamp_min(0.0)
+
+        shape = (
+            *((1,) * (x.ndim - 2)),
+            x.shape[-2],
+            1,
+        )
+
+        return weights.reshape(shape).expand_as(x)
+
+    # ----------------------------------------------------------
+    # Loss
+    # ----------------------------------------------------------
 
     def forward(
         self,
@@ -116,59 +149,137 @@ class EmpiricalCRPSLoss(nn.Module):
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if y_pred.shape != y_true.shape:
-            raise ValueError(
-                f"y_pred ({y_pred.shape}) and y_true ({y_true.shape}) must have the same shape"
+            raise ValueError(f"Prediction shape {y_pred.shape} does not match target shape {y_true.shape}")
+
+        mask = expand_mask_to(
+            y_true,
+            mask,
+        )
+
+        # Use at least float32 for score computation
+        if y_pred.dtype in (
+            torch.float16,
+            torch.bfloat16,
+        ):
+            y_pred = y_pred.float()
+            y_true = y_true.float()
+
+        prediction = self._unpack_realizations(y_pred)
+        target = self._unpack_realizations(y_true)
+        valid = self._unpack_realizations(mask)
+
+        rdim = (
+            self._canonical_dim(
+                y_pred.ndim,
+                self.packed_dim,
+            ) + 1
+        )
+
+        realizations = self.num_realizations
+
+        # ------------------------------------------------------
+        # Common verification field
+        # ------------------------------------------------------
+
+        target_base = target.select(rdim, 0)
+        valid_base = valid.select(rdim, 0)
+
+        if not torch.equal(
+            valid,
+            valid_base.unsqueeze(rdim).expand_as(valid),
+        ):
+            raise ValueError("CRPS requires identical validity masks across realizations")
+
+        # Mask before arithmetic to avoid NaN propagation
+        prediction = prediction.masked_fill(
+            ~valid,
+            0.0,
+        )
+
+        target = target.masked_fill(
+            ~valid,
+            0.0,
+        )
+
+        target_base = target_base.masked_fill(
+            ~valid_base,
+            0.0,
+        )
+
+        if not torch.allclose(
+            target,
+            target_base.unsqueeze(rdim).expand_as(target),
+            rtol=1e-5,
+            atol=1e-6,
+        ):
+            raise ValueError("CRPS requires a common verification field across realizations")
+
+        # ------------------------------------------------------
+        # Observation term
+        # ------------------------------------------------------
+
+        observation_term = torch.abs(
+            prediction - target_base.unsqueeze(rdim)
+        ).mean(dim=rdim)
+
+        # ------------------------------------------------------
+        # Ensemble spread term
+        # ------------------------------------------------------
+
+        sorted_prediction = torch.sort(
+            prediction,
+            dim=rdim,
+        ).values
+
+        ranks = torch.arange(
+            1,
+            realizations + 1,
+            device=prediction.device,
+            dtype=prediction.dtype,
+        )
+
+        coefficients = (
+            2.0 * ranks - realizations - 1
+        )
+
+        shape = [1] * prediction.ndim
+        shape[rdim] = realizations
+
+        pairwise_sum = (
+            sorted_prediction
+            * coefficients.reshape(shape)
+        ).sum(dim=rdim)
+
+        if self.fair:
+            spread_denominator = (
+                realizations * (realizations - 1)
             )
+        else:
+            spread_denominator = realizations ** 2
 
-        mask_b = expand_mask_to(y_true, mask).to(device=y_true.device, dtype=torch.bool)
+        spread_term = (
+            pairwise_sum / spread_denominator
+        )
 
-        # Unpack packed ensemble dimension:
-        # e.g. (N,C*R,H,W) -> (N,C,R,H,W)
-        #      (N,C,T*R,H,W) -> (N,C,T,R,H,W)
-        pred_g = self._unpack_realizations(y_pred)
-        true_g = self._unpack_realizations(y_true)
-        mask_g = self._unpack_realizations(mask_b)
+        crps = observation_term - spread_term
 
-        pdim = self._canonical_dim(y_pred.ndim, self.packed_dim)
-        rdim = pdim + 1  # after unpacking, realization dim is inserted right after packed_dim's base dim
+        # ------------------------------------------------------
+        # Masked geographical reduction
+        # ------------------------------------------------------
 
-        # Recover the single target from repeated y_true.
-        # Mask-aware mean across realization dim.
-        mask_f = mask_g.to(dtype=true_g.dtype, device=true_g.device)
-        true_count = mask_f.sum(dim=rdim)
-        true_sum = (true_g * mask_f).sum(dim=rdim)
-        y_base = true_sum / true_count.clamp_min(self.eps)   # shape without R
-        valid_base = true_count > 0                         # boolean mask without R
+        weights = self._build_lat_weights(crps)
 
-        # First term: mean_r |x_r - y|
-        term_obs = torch.abs(pred_g - y_base.unsqueeze(rdim)).mean(dim=rdim)
+        weights = weights.masked_fill(
+            ~valid_base,
+            0.0,
+        )
 
-        # Second term: ensemble spread correction
-        # spread = sum_{i<j} |x_i - x_j|
-        # unfair: spread / R^2
-        # fair:   spread / (R * (R - 1))
-        R = pred_g.shape[rdim]
-        if R < 2:
-            raise ValueError("Fair/empirical CRPS requires at least 2 realizations")
+        denominator = weights.sum()
 
-        spread = torch.zeros_like(term_obs)
-        for i in range(R - 1):
-            spread = spread + torch.abs(
-                pred_g.select(rdim, i).unsqueeze(rdim) - pred_g.narrow(rdim, i + 1, R - i - 1)
-            ).sum(dim=rdim)
+        if denominator.item() <= 0:
+            raise ValueError("EmpiricalCRPSLoss: no valid weighted elements")
 
-        term_ens = spread / (R * (R - 1)) if self.fair else spread / (R * R)
-
-        crps_pointwise = term_obs - term_ens  # shape = y_base.shape
-
-        # Final weighting / reduction
-        valid_base_f = valid_base.to(dtype=crps_pointwise.dtype, device=crps_pointwise.device)
-        w = self._build_lat_weights(y_base).to(dtype=crps_pointwise.dtype, device=crps_pointwise.device)
-        w_masked = w * valid_base_f
-
-        denom = w_masked.sum()
-        if denom.item() == 0:
-            raise ValueError("EmpiricalCRPSLoss: mask has zero valid (weighted) elements")
-        denom = denom.clamp_min(self.eps)
-
-        return (crps_pointwise * w_masked).sum() / denom
+        return (
+            (crps * weights).sum()
+            / denominator.clamp_min(self.eps)
+        )
