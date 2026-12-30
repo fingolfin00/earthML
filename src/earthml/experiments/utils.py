@@ -51,30 +51,17 @@ def make_net_kwargs(
         if s.channel_representation == "realization":
             packed_dim = 1
 
-            num_realizations = (
-                train_dataset.target_ds
-                .earthml.guessed_dims.realization
-            )
-
             # The target dataset can be deterministic even when the network predicts an ensemble
-            realization_dim = (
-                train_dataset.input_ds
-                .earthml.guessed_dims.realization
-            )
-
+            realization_dim = train_dataset.input_ds.earthml.guessed_dims.realization
             if realization_dim is None:
                 raise ValueError("EmpiricalCRPSLoss requires ensemble inputs")
 
-            num_realizations = (
-                train_dataset.input_ds.sizes[realization_dim]
-            )
+            num_realizations = train_dataset.input_ds.sizes[realization_dim]
 
         else:
             packed_dim = 0
 
-            num_realizations = (
-                s.group_batches_members_per_init
-            )
+            num_realizations = s.group_batches_members_per_init
 
             if num_realizations is None:
                 raise ValueError("EmpiricalCRPSLoss requires 'group_batches_members_per_init'")
