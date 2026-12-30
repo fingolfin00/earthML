@@ -19,6 +19,7 @@ from ..base import (
     DEFAULT_METRICS_VALIDATION,
     DEFAULT_METRICS_VALIDATION_PHYSICAL,
     DETERMINISTIC_METRICS,
+    ENSEMBLE_METRICS,
     EVALUATION_METRICS,
     PHYSICAL_METRICS,
     Settings,
@@ -30,6 +31,7 @@ from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
     MaskedBias,
     MaskedCRMSE,
+    MaskedEnsembleMetric,
     MaskedGeoBias,
     MaskedGeoCRMSE,
     MaskedGeoGradientRMSE,
@@ -249,6 +251,9 @@ class EarthMLLightningModule(L.LightningModule):
 
         self.validation_target_normalizer: Normalize | None = None
         self.val_physical_metrics: MetricCollection | None = None
+
+        self.val_physical_ensemble_metrics: MetricCollection | None = None
+        self.validation_members_per_init: int | None = None
 
         self.val_baseline_metrics: MetricCollection | None = None
         self.val_physical_baseline_metrics: MetricCollection | None = None
@@ -588,8 +593,10 @@ class EarthMLLightningModule(L.LightningModule):
         self,
         normalize_target: Normalize,
         metrics: tuple[str, ...] = DEFAULT_METRICS_VALIDATION_PHYSICAL,
+        *,
+        members_per_init: int | None = None,
     ) -> None:
-        """Configure selected physical-space deterministic error metrics"""
+        """Configure selected physical-space validation metrics"""
 
         Settings.validate_metric_selection(
             "metrics_validation_physical",
@@ -601,10 +608,57 @@ class EarthMLLightningModule(L.LightningModule):
             raise ValueError("Target normalizer must be fitted")
 
         self.validation_target_normalizer = normalize_target
+        self.validation_members_per_init = members_per_init
+
+        # ------------------------------------------------------
+        # Member-wise metrics
+        # ------------------------------------------------------
+
+        deterministic_metrics = tuple(
+            name
+            for name in metrics
+            if name not in ENSEMBLE_METRICS
+        )
 
         self.val_physical_metrics = self._make_metrics(
-            metrics,
+            deterministic_metrics,
             "val_physical_",
+        )
+
+        # ------------------------------------------------------
+        # Ensemble metrics
+        # ------------------------------------------------------
+
+        ensemble_metrics = {}
+
+        for name in metrics:
+            if name not in ENSEMBLE_METRICS:
+                continue
+
+            if members_per_init is None or members_per_init < 2:
+                raise ValueError("Ensemble validation metrics require at least two grouped realizations")
+
+            metric = MaskedEnsembleMetric(
+                metric=name,
+                latitudes=self.metric_latitudes,
+            )
+
+            metric.register_buffer(
+                "latitude_weights",
+                metric.latitude_weights,
+                persistent=False,
+            )
+
+            ensemble_metrics[name] = metric
+
+        self.val_physical_ensemble_metrics = (
+            MetricCollection(
+                ensemble_metrics,
+                prefix="val_physical_",
+                compute_groups=False,
+            ).to(self.device)
+            if ensemble_metrics
+            else None
         )
 
     def _update_physical_validation_metrics(
@@ -627,6 +681,7 @@ class EarthMLLightningModule(L.LightningModule):
         if (
             self.val_physical_metrics is None
             and self.val_physical_baseline_metrics is None
+            and self.val_physical_ensemble_metrics is None
         ):
             return
 
@@ -696,6 +751,49 @@ class EarthMLLightningModule(L.LightningModule):
 
             self.log_dict(
                 self.val_physical_baseline_metrics,
+                on_step=False,
+                on_epoch=True,
+                logger=self.logger is not None,
+            )
+
+        # ------------------------------------------------------
+        # Physical ensemble metrics
+        # ------------------------------------------------------
+
+        if self.val_physical_ensemble_metrics is not None:
+            members_per_init = self.validation_members_per_init
+
+            if members_per_init is None:
+                raise RuntimeError("Missing validation ensemble group size")
+
+            if prediction_physical.shape[0] % members_per_init != 0:
+                raise ValueError("Validation batch size is not divisible by the ensemble group size")
+
+            errors = (
+                prediction_physical - target_physical
+            ).unflatten(
+                0,
+                (
+                    -1,
+                    members_per_init,
+                ),
+            )
+
+            ensemble_mask = mask_b.unflatten(
+                0,
+                (
+                    -1,
+                    members_per_init,
+                ),
+            ).all(dim=1)
+
+            self.val_physical_ensemble_metrics.update(
+                errors,
+                ensemble_mask,
+            )
+
+            self.log_dict(
+                self.val_physical_ensemble_metrics,
                 on_step=False,
                 on_epoch=True,
                 logger=self.logger is not None,

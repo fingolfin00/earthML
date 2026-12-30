@@ -429,9 +429,13 @@ def _core_train(
                 model.configure_physical_validation(
                     normalize_target,
                     metrics=s.metrics_validation_physical,
+                    members_per_init=s.group_batches_members_per_init,
                 )
 
-                if model.val_physical_metrics is not None:
+                if (
+                    model.val_physical_metrics is not None
+                    or model.val_physical_ensemble_metrics is not None
+                ):
                     validation_dataset.return_target_stats = (
                         normalize_target.uses_sample_stats
                     )

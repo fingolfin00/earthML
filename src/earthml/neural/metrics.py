@@ -2792,3 +2792,191 @@ class MaskedGeoTemporalCorr(_MaskedTemporalCorr):
             latitudes=latitudes,
             eps=eps,
         )
+
+# ==========================================================
+# Ensemble metrics
+# ==========================================================
+
+class MaskedEnsembleMetric(_MaskedMetric):
+    """
+    Physical ensemble metrics computed from forecast errors.
+
+    errors:
+        (B, R, C, H, W)
+
+    mask:
+        (B, C, H, W)
+
+    Ensemble statistics are calculated at each valid location
+    before spatial and temporal aggregation.
+
+    Spread is defined as the square root of the mean
+    ensemble variance, using population variance.
+
+    SSR is defined as spread divided by ensemble-mean RMSE.
+    """
+
+    is_differentiable = False
+    higher_is_better = None
+
+    sum_value: torch.Tensor
+    sum_squared_error: torch.Tensor
+    weight_sum: torch.Tensor
+
+    def __init__(
+        self,
+        metric: Literal[
+            "ensemble_rmse",
+            "ensemble_crps",
+            "ensemble_spread",
+            "ensemble_ssr",
+        ],
+        *,
+        latitudes: torch.Tensor | None = None,
+    ) -> None:
+        super().__init__(
+            latitudes=latitudes,
+        )
+
+        if metric not in {
+            "ensemble_rmse",
+            "ensemble_crps",
+            "ensemble_spread",
+            "ensemble_ssr",
+        }:
+            raise ValueError(f"Unsupported ensemble metric {metric!r}")
+
+        self.metric = metric
+
+        self.add_state(
+            "sum_value",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+        self.add_state(
+            "sum_squared_error",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+        self.add_state(
+            "weight_sum",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
+
+    # ----------------------------------------------------------
+    # State update
+    # ----------------------------------------------------------
+
+    def update(
+        self,
+        errors: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        if errors.ndim != 5:
+            raise ValueError("Expected ensemble errors shaped (B, R, C, H, W)")
+
+        realizations = errors.shape[1]
+
+        if realizations < 2:
+            raise ValueError("Ensemble metrics require at least two realizations")
+
+        errors = errors.float()
+
+        valid = expand_mask_to(
+            errors[:, 0],
+            mask,
+        )
+
+        errors = errors.masked_fill(
+            ~valid.unsqueeze(1),
+            0.0,
+        )
+
+        weights = self._weights(
+            errors[:, 0],
+            valid,
+        ).clamp_min(0.0)
+
+        # ------------------------------------------------------
+        # Ensemble-mean squared error
+        # ------------------------------------------------------
+
+        if self.metric == "ensemble_rmse":
+            value = errors.mean(dim=1).square()
+
+        # ------------------------------------------------------
+        # Empirical CRPS
+        # ------------------------------------------------------
+
+        elif self.metric == "ensemble_crps":
+            observation_term = errors.abs().mean(dim=1)
+
+            sorted_errors = torch.sort(
+                errors,
+                dim=1,
+            ).values
+
+            ranks = torch.arange(
+                1,
+                realizations + 1,
+                device=errors.device,
+                dtype=errors.dtype,
+            )
+
+            coefficients = (
+                2.0 * ranks - realizations - 1
+            ).view(1, realizations, 1, 1, 1)
+
+            spread_term = (
+                sorted_errors * coefficients
+            ).sum(dim=1) / realizations ** 2
+
+            value = observation_term - spread_term
+
+        # ------------------------------------------------------
+        # Ensemble variance
+        # ------------------------------------------------------
+
+        else:
+            value = errors.var(
+                dim=1,
+                correction=0,
+            )
+
+            if self.metric == "ensemble_ssr":
+                squared_error = (
+                    errors.mean(dim=1).square()
+                )
+
+                self.sum_squared_error += (
+                    squared_error * weights
+                ).sum()
+
+        self.sum_value += (
+            value * weights
+        ).sum()
+
+        self.weight_sum += weights.sum()
+
+    # ----------------------------------------------------------
+    # Epoch reduction
+    # ----------------------------------------------------------
+
+    def compute(self) -> torch.Tensor:
+        value = self.sum_value / self.weight_sum
+
+        if self.metric == "ensemble_crps":
+            return value
+
+        if self.metric == "ensemble_ssr":
+            mse = (
+                self.sum_squared_error
+                / self.weight_sum
+            )
+
+            return torch.sqrt(value / mse)
+
+        return torch.sqrt(value)

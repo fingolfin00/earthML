@@ -28,6 +28,7 @@ from .definitions import (
     DEFAULT_METRICS_VALIDATION_PHYSICAL,
     METRIC_SELECTION_FIELDS,
     DETERMINISTIC_METRICS,
+    ENSEMBLE_METRICS,
     EVALUATION_METRICS,
     PHYSICAL_METRICS,
 )
@@ -570,7 +571,6 @@ class Settings:
 
     @property
     def validation_monitor_key(self) -> str:
-
         if self.validation_monitor_space == "physical":
             return f"val_physical_{self.validation_monitor}"
 
@@ -1281,9 +1281,20 @@ class Settings:
 
         if (
             self.validation_monitor_space == "physical"
-            and self.validation_monitor not in {"rmse", "mae"}
+            and self.validation_monitor not in {
+                "rmse",
+                "mae",
+                "ensemble_rmse",
+                "ensemble_crps",
+            }
         ):
-            raise ValueError("'validation_monitor_space'='physical' is only supported for RMSE and MAE")
+            raise ValueError("'validation_monitor_space'='physical' requires RMSE, MAE, ensemble RMSE or ensemble CRPS")
+
+        if (
+            self.validation_monitor in ENSEMBLE_METRICS
+            and self.validation_monitor_space != "physical"
+        ):
+            raise ValueError("Ensemble validation monitoring requires 'validation_monitor_space'='physical'")
 
         for name, allowed in (
             ("metrics_train", DETERMINISTIC_METRICS),
@@ -1306,3 +1317,22 @@ class Settings:
 
             if self.validation_monitor not in getattr(self, name):
                 raise ValueError(f"'validation_monitor'={self.validation_monitor!r} must be included in '{name}'")
+
+        # ----------------------------------------------------------
+        # Ensemble validation metrics
+        # ----------------------------------------------------------
+
+        if ENSEMBLE_METRICS.intersection(
+            self.metrics_validation_physical
+        ):
+            if self.group_batches_members_per_init is None:
+                raise ValueError("Ensemble validation metrics require 'group_batches_members_per_init'")
+
+            if self.channel_representation == "realization":
+                raise ValueError("Ensemble validation metrics currently require realizations as samples")
+
+            if self.target_realization_avg and self.target_mode in {
+                "residual_realization",
+                "anomaly_residual_realization",
+            }:
+                raise ValueError("Ensemble validation metrics with realization-specific targets require 'target_realization_avg'=False")
