@@ -28,12 +28,6 @@ class EmpiricalCRPSLoss(nn.Module):
             (B, C, T * R, H, W)
             packed_dim=2
 
-        Channel-packed:
-            (N, C * R, H, W)
-
-        Time-packed:
-            (N, C, T * R, H, W)
-
     The target and validity mask must be identical across
     realizations at each valid location.
 
@@ -238,36 +232,23 @@ class EmpiricalCRPSLoss(nn.Module):
         # Ensemble spread term
         # ------------------------------------------------------
 
-        sorted_prediction = torch.sort(
-            prediction,
-            dim=rdim,
-        ).values
-
-        ranks = torch.arange(
-            1,
-            realizations + 1,
-            device=prediction.device,
-            dtype=prediction.dtype,
+        pairwise_distances = torch.abs(
+            prediction.unsqueeze(rdim + 1)
+            - prediction.unsqueeze(rdim)
         )
 
-        coefficients = (
-            2.0 * ranks - realizations - 1
+        pairwise_sum = pairwise_distances.sum(
+            dim=(rdim, rdim + 1),
         )
-
-        shape = [1] * prediction.ndim
-        shape[rdim] = realizations
-
-        pairwise_sum = (
-            sorted_prediction
-            * coefficients.reshape(shape)
-        ).sum(dim=rdim)
 
         if self.fair:
             spread_denominator = (
-                realizations * (realizations - 1)
+                2 * realizations * (realizations - 1)
             )
         else:
-            spread_denominator = realizations ** 2
+            spread_denominator = (
+                2 * realizations ** 2
+            )
 
         spread_term = (
             pairwise_sum / spread_denominator
