@@ -1165,9 +1165,7 @@ class Settings:
 
         # Batch grouping validation
         if not isinstance(self.group_batches_by_month, bool):
-            raise TypeError(
-                "group_batches_by_month must be a bool."
-            )
+            raise TypeError("'group_batches_by_month' must be a bool")
 
         members_per_init = self.group_batches_members_per_init
 
@@ -1176,69 +1174,81 @@ class Settings:
                 isinstance(members_per_init, bool)
                 or not isinstance(members_per_init, int)
             ):
-                raise TypeError(
-                    "group_batches_members_per_init must be "
-                    "an integer or None."
-                )
+                raise TypeError("'group_batches_members_per_init' must be an integer or None")
 
             if members_per_init < 2:
-                raise ValueError(
-                    "group_batches_members_per_init must be >= 2."
-                )
+                raise ValueError("'group_batches_members_per_init' must be >= 2.")
 
             if self.batch_size % members_per_init != 0:
-                raise ValueError(
-                    "batch_size must be divisible by "
-                    "group_batches_members_per_init."
-                )
+                raise ValueError("'batch_size' must be divisible by 'group_batches_members_per_init'")
 
             if self.channel_representation == "realization":
-                raise ValueError(
-                    "group_batches_members_per_init requires "
-                    "realizations to be represented as samples, "
-                    "not channels."
-                )
+                raise ValueError("'group_batches_members_per_init' requires realizations to be represented as samples, not channels")
 
             if self.input_realization_avg:
-                raise ValueError(
-                    "group_batches_members_per_init is incompatible "
-                    "with input_realization_avg=True."
-                )
+                raise ValueError("'group_batches_members_per_init' is incompatible with input_realization_avg=True")
+
+        # Ensemble CRPS validation
+        if self.loss_name == "EmpiricalCRPSLoss":
+            if (
+                self.channel_representation != "realization"
+                and self.group_batches_members_per_init is None
+            ):
+                raise ValueError("EmpiricalCRPSLoss requires initialization-aware batch grouping or realization-as-channel inputs")
+
+            if (
+                self.channel_representation == "realization"
+                and self.output_realizations != "ensemble"
+            ):
+                raise ValueError("EmpiricalCRPSLoss requires ensemble outputs when realizations are represented as channels")
+
+            if self.target_mode in {
+                "residual_realization",
+                "anomaly_residual_realization",
+            }:
+                raise ValueError("EmpiricalCRPSLoss currently requires a common verification field across realizations")
+
+            if (
+                self.normalization_target_mean == "sample"
+                or self.normalization_target_std == "sample"
+            ):
+                raise ValueError("EmpiricalCRPSLoss does not currently support sample-dependent target normalization")
+
+            if self.torch_mask != "target":
+                raise ValueError("EmpiricalCRPSLoss currently requires torch_mask='target'")
 
         if not isinstance(self.interpolate_analysis, bool):
-            raise TypeError("interpolate_analysis must be a bool.")
+            raise TypeError("'interpolate_analysis' must be a bool")
 
         for name in ("init_learning_rate", "weight_decay"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"{name} must be numeric.")
+                raise TypeError(f"'{name}' must be numeric")
             if not math.isfinite(float(value)):
-                raise ValueError(f"{name} must be finite.")
+                raise ValueError(f"'{name}' must be finite")
             if name == "weight_decay":
                 if value < 0:
-                    raise ValueError("weight_decay must be non-negative.")
+                    raise ValueError("'weight_decay' must be non-negative")
             elif value <= 0:
-                raise ValueError(f"{name} must be positive.")
+                raise ValueError(f"'{name}' must be positive")
 
         if isinstance(self.train_fraction, bool) or not isinstance(self.train_fraction, (int, float)):
-            raise TypeError("train_fraction must be numeric.")
+            raise TypeError("'train_fraction' must be numeric")
         if not 0 < self.train_fraction <= 1:
-            raise ValueError("train_fraction must be in (0, 1].")
+            raise ValueError("'train_fraction' must be in (0, 1]")
 
         if isinstance(self.fill_nan_value, bool) or not isinstance(self.fill_nan_value, (int, float)):
-            raise TypeError("fill_nan_value must be numeric.")
+            raise TypeError("'fill_nan_value' must be numeric")
         if not math.isfinite(float(self.fill_nan_value)):
-            raise ValueError("fill_nan_value must be finite.")
+            raise ValueError("'fill_nan_value' must be finite")
 
         if not isinstance(self.smaatunet_kwargs, dict):
-            raise TypeError("smaatunet_kwargs must be a dictionary.")
+            raise TypeError("'smaatunet_kwargs' must be a dictionary.")
         if not isinstance(self.convnext_kwargs, dict):
-            raise TypeError("convnext_kwargs must be a dictionary.")
+            raise TypeError("'convnext_kwargs' must be a dictionary.")
 
         if self.input_realization_avg and self.ensemble_encoding:
-            raise ValueError(
-                "input_realization_avg and ensemble_encoding are mutually exclusive."
-            )
+            raise ValueError("'input_realization_avg' and 'ensemble_encoding' are mutually exclusive")
 
         if (
             self.input_realization_avg
@@ -1248,7 +1258,7 @@ class Settings:
             }
         ):
             raise ValueError(
-                "input_realization_avg requires a deterministic target mode. "
+                "'input_realization_avg' requires a deterministic target mode. "
                 "Use 'residual' or 'anomaly_residual' instead of its "
                 "'*_realization' variant."
             )
@@ -1260,7 +1270,7 @@ class Settings:
             raise ValueError(
                 "input_realization_avg removes the realization dimension, so "
                 "channel_representation='realization' is not applicable. "
-                "Use channel_representation='variable'."
+                "Use channel_representation='variable'"
             )
 
         if self.validation_monitor not in get_args(ValidationMonitor):
@@ -1277,13 +1287,11 @@ class Settings:
                 f"{self.validation_monitor_space!r}"
             )
 
-        if self.validation_monitor_space == "physical":
-
-            if self.validation_monitor not in {"rmse", "mae"}:
-                raise ValueError(
-                    "Physical validation monitoring is only "
-                    "supported for RMSE and MAE."
-                )
+        if (
+            self.validation_monitor_space == "physical"
+            and self.validation_monitor not in {"rmse", "mae"}
+        ):
+            raise ValueError("Physical validation monitoring is only supported for RMSE and MAE")
 
         for name, allowed in (
             ("metrics_train", DETERMINISTIC_METRICS),

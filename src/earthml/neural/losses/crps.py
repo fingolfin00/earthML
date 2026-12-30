@@ -16,6 +16,18 @@ class EmpiricalCRPSLoss(nn.Module):
 
     Supported layouts include:
 
+        Batch-packed ensemble:
+            (B * R, C, H, W)
+            packed_dim=0
+
+        Channel-packed ensemble:
+            (B, C * R, H, W)
+            packed_dim=1
+
+        Time-packed ensemble:
+            (B, C, T * R, H, W)
+            packed_dim=2
+
         Channel-packed:
             (N, C * R, H, W)
 

@@ -4,7 +4,12 @@ import torch
 from ..base import Settings
 from ..neural import XarrayDataset
 
-LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings", *tuple(name for name in ("lightning.pytorch", "lightning.fabric") if not logging.getLogger(name).propagate))
+
+LOG_EXTERNAL_LOGGERS = (
+    "lightning",
+    "py.warnings",
+    *tuple(name for name in ("lightning.pytorch", "lightning.fabric") if not logging.getLogger(name).propagate),
+)
 
 
 def make_net_kwargs(
@@ -37,6 +42,62 @@ def make_net_kwargs(
 
     if s.loss_name in losses_with_latitudes:
         loss_kwargs["latitudes"] = latitudes
+
+    # ----------------------------------------------------------
+    # Ensemble loss configuration
+    # ----------------------------------------------------------
+
+    if s.loss_name == "EmpiricalCRPSLoss":
+        if s.channel_representation == "realization":
+            packed_dim = 1
+
+            num_realizations = (
+                train_dataset.target_ds
+                .earthml.guessed_dims.realization
+            )
+
+            # The target dataset can be deterministic even when the network predicts an ensemble
+            realization_dim = (
+                train_dataset.input_ds
+                .earthml.guessed_dims.realization
+            )
+
+            if realization_dim is None:
+                raise ValueError("EmpiricalCRPSLoss requires ensemble inputs")
+
+            num_realizations = (
+                train_dataset.input_ds.sizes[realization_dim]
+            )
+
+        else:
+            packed_dim = 0
+
+            num_realizations = (
+                s.group_batches_members_per_init
+            )
+
+            if num_realizations is None:
+                raise ValueError("EmpiricalCRPSLoss requires 'group_batches_members_per_init'")
+
+            if (
+                train_dataset.samples_per_init
+                % num_realizations != 0
+            ):
+                raise ValueError(
+                    f"Ensemble size "
+                    f"{train_dataset.samples_per_init} must be "
+                    f"divisible by group size {num_realizations}."
+                )
+
+        if num_realizations < 2:
+            raise ValueError("Ensemble training requires at least two realizations")
+
+        loss_kwargs["packed_dim"] = packed_dim
+        loss_kwargs["num_realizations"] = num_realizations
+
+    # ----------------------------------------------------------
+    # Spatial patching
+    # ----------------------------------------------------------
 
     if "spatial_patch_size_degrees" in loss_kwargs:
         spatial_patch_size_degrees = float(

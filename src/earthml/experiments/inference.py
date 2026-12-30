@@ -699,6 +699,21 @@ def _core_inference(
                         metrics=s.metrics_test,
                     )
 
+                if (
+                    s.loss_name == "EmpiricalCRPSLoss"
+                    and s.channel_representation != "realization"
+                ):
+                    members_per_init = (
+                        s.group_batches_members_per_init
+                    )
+
+                    if (
+                        members_per_init is None
+                        or dataset.samples_per_init
+                        % members_per_init != 0
+                    ):
+                        raise ValueError("Test ensemble size is incompatible with CRPS batch grouping")
+
                 dataloader = DataLoader(
                     evaluation_dataset,
                     batch_size=s.batch_size,
