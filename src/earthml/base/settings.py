@@ -773,6 +773,11 @@ class Settings:
             raise ValueError(f"{name} cannot contain duplicate metrics")
 
     def __post_init__(self) -> None:
+
+        # ----------------------------------------------------------
+        # Copy mutable fields and normalize enums
+        # ----------------------------------------------------------
+
         # Frozen dataclasses are only shallowly immutable
         for name in (
             "leadtimes",
@@ -808,10 +813,9 @@ class Settings:
                 ClimPeriod(self.separate_training_by_init_period),
             )
 
-        if self.normalization == "monthly":
-            raise NotImplementedError(
-                "Monthly normalization has not yet been migrated."
-            )
+        # ----------------------------------------------------------
+        # Filesystem paths
+        # ----------------------------------------------------------
 
         if self.root_dir is None:
             missing = [
@@ -825,8 +829,7 @@ class Settings:
             ]
             if missing:
                 raise ValueError(
-                    "When root_dir is None, the following must be provided: "
-                    + ", ".join(missing)
+                    "When 'root_dir' is None, the following must be provided: " + ", ".join(f"'{name}'" for name in missing)
                 )
 
         for name in (
@@ -839,10 +842,11 @@ class Settings:
         ):
             value = getattr(self, name)
             if value is not None and not isinstance(value, Path):
-                raise TypeError(
-                    f"{name} must be a pathlib.Path or None, "
-                    f"got {type(value).__name__}."
-                )
+                raise TypeError(f"'{name}' must be a pathlib.Path or None, got {type(value).__name__}")
+
+        # ----------------------------------------------------------
+        # Names, input variables and configuration dictionaries
+        # ----------------------------------------------------------
 
         for name in (
             "var_file_fc",
@@ -858,25 +862,29 @@ class Settings:
         ):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name} must be a non-empty string.")
+                raise ValueError(f"'{name}' must be a non-empty string")
 
         if not isinstance(self.extra_input_variables, tuple):
-            raise TypeError("extra_input_variables must be a tuple.")
+            raise TypeError("'extra_input_variables' must be a tuple")
 
         if any(
             not isinstance(var, str) or not var.strip()
             for var in self.extra_input_variables
         ):
-            raise ValueError("extra_input_variables must contain non-empty strings")
+            raise ValueError("'extra_input_variables' must contain non-empty strings")
 
         if len(set(self.extra_input_variables)) != len(self.extra_input_variables):
-            raise ValueError("extra_input_variables cannot contain duplicates")
+            raise ValueError("'extra_input_variables' cannot contain duplicates")
 
         if not isinstance(self.loss_kwargs, dict):
-            raise TypeError("loss_kwargs must be a dictionary.")
+            raise TypeError("'loss_kwargs' must be a dictionary")
 
         if not isinstance(self.extra_suffix_folder, str):
-            raise TypeError("extra_suffix_folder must be a string.")
+            raise TypeError("'extra_suffix_folder' must be a string")
+
+        # ----------------------------------------------------------
+        # Training, validation and test periods
+        # ----------------------------------------------------------
 
         date_names = (
             "train_start",
@@ -892,29 +900,25 @@ class Settings:
             try:
                 timestamp = pd.Timestamp(value)
             except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"{name} must be a valid datetime-like value, got {value!r}."
-                ) from exc
+                raise ValueError(f"'{name}' must be a valid datetime-like value, got {value!r}") from exc
             if pd.isna(timestamp):
-                raise ValueError(f"{name} cannot be NaT.")
+                raise ValueError(f"'{name}' cannot be NaT")
             dates[name] = timestamp
 
         if dates["train_start"] > dates["train_end"]:
-            raise ValueError("train_start must be before or equal to train_end.")
+            raise ValueError("'train_start' must be before or equal to 'train_end'")
         if dates["val_start"] > dates["val_end"]:
-            raise ValueError("val_start must be before or equal to val_end.")
+            raise ValueError("'val_start' must be before or equal to 'val_end'")
         if dates["test_start"] > dates["test_end"]:
-            raise ValueError("test_start must be before or equal to test_end.")
+            raise ValueError("'test_start' must be before or equal to 'test_end'")
         if dates["train_end"] >= dates["val_start"]:
-            raise ValueError(
-                "Training and validation periods overlap: "
-                "train_end must be earlier than val_start."
-            )
+            raise ValueError("Training and validation periods overlap: 'train_end' must be earlier than 'val_start'")
         if dates["val_end"] >= dates["test_start"]:
-            raise ValueError(
-                "Validation and test periods overlap: "
-                "val_end must be earlier than test_start."
-            )
+            raise ValueError("Validation and test periods overlap: 'val_end' must be earlier than 'test_start'")
+
+        # ----------------------------------------------------------
+        # Enumerated settings
+        # ----------------------------------------------------------
 
         def check_literal(name: str, literal_type: object) -> None:
             def literal_values(tp: object) -> tuple[object, ...]:
@@ -933,9 +937,7 @@ class Settings:
             allowed = literal_values(literal_type)
 
             if value not in allowed:
-                raise ValueError(
-                    f"{name} must be one of {allowed}, got {value!r}."
-                )
+                raise ValueError(f"'{name}' must be one of {allowed}, got {value!r}")
 
         check_literal("target_mode", TargetMode)
         check_literal("output_realizations", Literal["deterministic", "ensemble"])
@@ -951,9 +953,7 @@ class Settings:
                 LeadtimeUnit(self.leadtime_unit)
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"leadtime_unit must be one of "
-                    f"{tuple(member.value for member in LeadtimeUnit)}, "
-                    f"got {self.leadtime_unit!r}."
+                    f"'leadtime_unit' must be one of {tuple(member.value for member in LeadtimeUnit)}, got {self.leadtime_unit!r}"
                 ) from exc
 
         if not isinstance(self.clim_period, ClimPeriod):
@@ -961,74 +961,79 @@ class Settings:
                 ClimPeriod(self.clim_period)
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"clim_period must be one of "
-                    f"{tuple(member.value for member in ClimPeriod)}, "
-                    f"got {self.clim_period!r}."
+                    f"'clim_period' must be one of {tuple(member.value for member in ClimPeriod)}, got {self.clim_period!r}"
                 ) from exc
 
+        # ----------------------------------------------------------
+        # Leadtimes and seasonal aggregation
+        # ----------------------------------------------------------
+
         if not isinstance(self.lead_period_offset, int):
-            raise TypeError("lead_period_offset must be an integer.")
+            raise TypeError("'lead_period_offset' must be an integer")
         if not isinstance(self.leadtimes, list):
-            raise TypeError("leadtimes must be a list.")
+            raise TypeError("'leadtimes' must be a list")
         if not self.leadtimes:
-            raise ValueError("leadtimes cannot be empty.")
+            raise ValueError("'leadtimes' cannot be empty")
         if any(
             isinstance(value, bool) or not isinstance(value, (int, float))
             for value in self.leadtimes
         ):
-            raise TypeError("Every leadtime must be an int or float, excluding bool.")
+            raise TypeError("'leadtimes' must contain integers or floats, excluding bool")
         if any(not math.isfinite(float(value)) for value in self.leadtimes):
-            raise ValueError("leadtimes cannot contain NaN values.")
+            raise ValueError("'leadtimes' must contain only finite values")
         if len(set(self.leadtimes)) != len(self.leadtimes):
-            raise ValueError("leadtimes cannot contain duplicate values.")
+            raise ValueError("'leadtimes' cannot contain duplicate values")
 
         if not isinstance(self.seasonal_window_size, int):
-            raise TypeError("seasonal_window_size must be an integer.")
+            raise TypeError("'seasonal_window_size' must be an integer")
         if self.seasonal_window_size < 1:
-            raise ValueError("seasonal_window_size must be at least 1.")
+            raise ValueError("'seasonal_window_size' must be at least 1")
         if self.seasonal_window_size > len(self.leadtimes):
-            raise ValueError(
-                "seasonal_window_size cannot exceed the number of leadtimes."
-            )
+            raise ValueError("'seasonal_window_size' cannot exceed the number of 'leadtimes'")
+
+        # ----------------------------------------------------------
+        # Neural ensemble and random seeds
+        # ----------------------------------------------------------
 
         if isinstance(self.neural_repeats, bool) or not isinstance(self.neural_repeats, int):
-            raise TypeError("neural_repeats must be an integer.")
+            raise TypeError("'neural_repeats' must be an integer")
 
         if self.neural_repeats < 1:
-            raise ValueError("neural_repeats must be at least 1.")
+            raise ValueError("'neural_repeats' must be at least 1")
 
         if isinstance(self.seed, tuple):
             if not self.seed:
-                raise ValueError("seed cannot be an empty tuple.")
+                raise ValueError("'seed' cannot be an empty tuple")
 
             if any(
                 isinstance(seed, bool) or not isinstance(seed, int)
                 for seed in self.seed
             ):
-                raise TypeError("seed tuple must contain only integers.")
+                raise TypeError("'seed' tuple must contain only integers")
 
             if len(set(self.seed)) != len(self.seed):
-                raise ValueError("seeds must be unique.")
+                raise ValueError("'seed' values must be unique")
 
             if any(seed < 0 for seed in self.seed):
-                raise ValueError("seeds must be non-negative.")
+                raise ValueError("'seed' values must be non-negative")
 
         elif isinstance(self.seed, bool) or not isinstance(self.seed, int):
-            raise TypeError("seed must be an int or tuple of ints.")
+            raise TypeError("'seed' must be an int or tuple of ints")
 
         elif self.seed < 0:
-            raise ValueError("seed must be non-negative.")
+            raise ValueError("'seed' must be non-negative")
+
+        # ----------------------------------------------------------
+        # Spatial domain
+        # ----------------------------------------------------------
 
         if self.region is not None:
             if not isinstance(self.region, dict):
-                raise TypeError("region must be a dictionary or None.")
+                raise TypeError("'region' must be a dictionary or None")
             allowed_region_keys = {"latitude", "lat", "longitude", "lon"}
             unknown_keys = set(self.region) - allowed_region_keys
             if unknown_keys:
-                raise ValueError(
-                    f"Unknown region coordinates: {sorted(unknown_keys)}. "
-                    f"Expected only {sorted(allowed_region_keys)}."
-                )
+                raise ValueError(f"Unknown 'region' coordinates: {sorted(unknown_keys)}; expected only {sorted(allowed_region_keys)}")
             for coordinate, bounds in self.region.items():
                 if (
                     not isinstance(bounds, (tuple, list))
@@ -1039,30 +1044,33 @@ class Settings:
                         for value in bounds
                     )
                 ):
-                    raise TypeError(
-                        f"region[{coordinate!r}] must be a pair of two numbers."
-                    )
+                    raise TypeError(f"'region'[{coordinate!r}] must be a pair of numbers")
 
                 start, end = bounds
 
                 if start == end:
-                    raise ValueError(
-                        f"region[{coordinate!r}] bounds must be different."
-                    )
+                    raise ValueError(f"'region'[{coordinate!r}] bounds must be different")
 
                 if coordinate in {"latitude", "lat"} and not (
                     -90 <= start <= 90 and -90 <= end <= 90
                 ):
-                    raise ValueError(
-                        "Latitude bounds must lie within [-90, 90]."
-                    )
+                    raise ValueError("Latitude bounds must lie within [-90, 90]")
 
                 if coordinate in {"longitude", "lon"} and not (
                     -360 <= start <= 360 and -360 <= end <= 360
                 ):
-                    raise ValueError(
-                        "Longitude bounds must lie within [-360, 360]."
-                    )
+                    raise ValueError("Longitude bounds must lie within [-360, 360]")
+
+        # ----------------------------------------------------------
+        # Normalization availability
+        # ----------------------------------------------------------
+
+        if self.normalization == "monthly":
+            raise NotImplementedError("Monthly normalization has not yet been migrated")
+
+        # ----------------------------------------------------------
+        # Normalization statistics
+        # ----------------------------------------------------------
 
         normalization_fields = (
             "normalization_input_mean",
@@ -1078,53 +1086,40 @@ class Settings:
 
             if isinstance(value, str):
                 if value not in allowed_modes:
-                    raise ValueError(
-                        f"{name}: unsupported normalization mode {value!r}"
-                    )
+                    raise ValueError(f"'{name}': unsupported normalization mode {value!r}")
 
             elif isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(
-                    f"{name} must be a normalization mode or a number."
-                )
+                raise TypeError(f"'{name}' must be a normalization mode or a number")
 
             elif not math.isfinite(value):
-                raise ValueError(f"{name} must be finite.")
+                raise ValueError(f"'{name}' must be finite")
 
             elif name.endswith("_std") and value <= 0:
-                raise ValueError(f"{name} must be positive.")
+                raise ValueError(f"'{name}' must be positive")
 
-        # Embedding validation
+        # ----------------------------------------------------------
+        # Input encodings and realization representation
+        # ----------------------------------------------------------
+
         offsets = self.temporal_evolution_encoding
 
         if not isinstance(offsets, tuple):
-            raise TypeError(
-                "temporal_evolution_encoding must be a tuple."
-            )
+            raise TypeError("'temporal_evolution_encoding' must be a tuple")
 
         if any(
             isinstance(offset, bool) or not isinstance(offset, int)
             for offset in offsets
         ):
-            raise TypeError(
-                "temporal_evolution_encoding must contain integers."
-            )
+            raise TypeError("'temporal_evolution_encoding' must contain integers")
 
         if 0 in offsets:
-            raise ValueError(
-                "temporal_evolution_encoding cannot contain 0: "
-                "the central forecast is already included."
-            )
+            raise ValueError("'temporal_evolution_encoding' cannot contain 0: the central forecast is already included")
 
         if len(offsets) != len(set(offsets)):
-            raise ValueError(
-                "temporal_evolution_encoding cannot contain duplicates."
-            )
+            raise ValueError("'temporal_evolution_encoding' cannot contain duplicates")
 
         if offsets and self.split_strategy == "random":
-            raise ValueError(
-                "Random splitting is not supported with "
-                "temporal_evolution_encoding."
-            )
+            raise ValueError("'split_strategy'='random' is incompatible with 'temporal_evolution_encoding'")
 
         for name in (
             "seasonal_encoding",
@@ -1135,16 +1130,43 @@ class Settings:
             "target_realization_avg",
         ):
             if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"{name} must be a bool.")
+                raise TypeError(f"'{name}' must be a bool")
 
         if (
             self.output_realizations == "ensemble"
             and self.channel_representation != "realization"
         ):
+            raise ValueError("'output_realizations'='ensemble' requires 'channel_representation'='realization'")
+
+        # ----------------------------------------------------------
+        # Realization averaging compatibility
+        # ----------------------------------------------------------
+
+        if self.input_realization_avg and self.ensemble_encoding:
+            raise ValueError("'input_realization_avg' and 'ensemble_encoding' are mutually exclusive")
+
+        if (
+            self.input_realization_avg
+            and self.target_mode in {
+                "residual_realization",
+                "anomaly_residual_realization",
+            }
+        ):
             raise ValueError(
-                "output_realizations='ensemble' requires "
-                "channel_representation='realization'."
+                "'input_realization_avg' requires a deterministic target mode: use 'residual' or 'anomaly_residual'"
             )
+
+        if (
+            self.input_realization_avg
+            and self.channel_representation == "realization"
+        ):
+            raise ValueError(
+                "'input_realization_avg' is incompatible with 'channel_representation'='realization'; use 'variable'"
+            )
+
+        # ----------------------------------------------------------
+        # Training parameters
+        # ----------------------------------------------------------
 
         int_fields = (
             "train_subsamples",
@@ -1159,63 +1181,13 @@ class Settings:
             if name in ("train_subsamples", "val_subsamples") and value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{name} must be an integer.")
+                raise TypeError(f"'{name}' must be an integer")
             if value <= 0:
-                raise ValueError(f"{name} must be positive.")
+                raise ValueError(f"'{name}' must be positive")
 
-        # Batch grouping validation
-        if not isinstance(self.group_batches_by_month, bool):
-            raise TypeError("'group_batches_by_month' must be a bool")
-
-        members_per_init = self.group_batches_members_per_init
-
-        if members_per_init is not None:
-            if (
-                isinstance(members_per_init, bool)
-                or not isinstance(members_per_init, int)
-            ):
-                raise TypeError("'group_batches_members_per_init' must be an integer or None")
-
-            if members_per_init < 2:
-                raise ValueError("'group_batches_members_per_init' must be >= 2.")
-
-            if self.batch_size % members_per_init != 0:
-                raise ValueError("'batch_size' must be divisible by 'group_batches_members_per_init'")
-
-            if self.channel_representation == "realization":
-                raise ValueError("'group_batches_members_per_init' requires realizations to be represented as samples, not channels")
-
-            if self.input_realization_avg:
-                raise ValueError("'group_batches_members_per_init' is incompatible with input_realization_avg=True")
-
-        # Ensemble CRPS validation
-        if self.loss_name == "EmpiricalCRPSLoss":
-            if (
-                self.channel_representation != "realization"
-                and self.group_batches_members_per_init is None
-            ):
-                raise ValueError("EmpiricalCRPSLoss requires initialization-aware batch grouping or realization-as-channel inputs")
-
-            if (
-                self.channel_representation == "realization"
-                and self.output_realizations != "ensemble"
-            ):
-                raise ValueError("EmpiricalCRPSLoss requires ensemble outputs when realizations are represented as channels")
-
-            if self.target_mode in {
-                "residual_realization",
-                "anomaly_residual_realization",
-            }:
-                raise ValueError("EmpiricalCRPSLoss currently requires a common verification field across realizations")
-
-            if (
-                self.normalization_target_mean == "sample"
-                or self.normalization_target_std == "sample"
-            ):
-                raise ValueError("EmpiricalCRPSLoss does not currently support sample-dependent target normalization")
-
-            if self.torch_mask != "target":
-                raise ValueError("EmpiricalCRPSLoss currently requires torch_mask='target'")
+        # ----------------------------------------------------------
+        # Optimization and numerical settings
+        # ----------------------------------------------------------
 
         if not isinstance(self.interpolate_analysis, bool):
             raise TypeError("'interpolate_analysis' must be a bool")
@@ -1243,55 +1215,87 @@ class Settings:
             raise ValueError("'fill_nan_value' must be finite")
 
         if not isinstance(self.smaatunet_kwargs, dict):
-            raise TypeError("'smaatunet_kwargs' must be a dictionary.")
+            raise TypeError("'smaatunet_kwargs' must be a dictionary")
         if not isinstance(self.convnext_kwargs, dict):
-            raise TypeError("'convnext_kwargs' must be a dictionary.")
+            raise TypeError("'convnext_kwargs' must be a dictionary")
 
-        if self.input_realization_avg and self.ensemble_encoding:
-            raise ValueError("'input_realization_avg' and 'ensemble_encoding' are mutually exclusive")
+        # ----------------------------------------------------------
+        # Batch grouping
+        # ----------------------------------------------------------
 
-        if (
-            self.input_realization_avg
-            and self.target_mode in {
+        if not isinstance(self.group_batches_by_month, bool):
+            raise TypeError("'group_batches_by_month' must be a bool")
+
+        members_per_init = self.group_batches_members_per_init
+
+        if members_per_init is not None:
+            if (
+                isinstance(members_per_init, bool)
+                or not isinstance(members_per_init, int)
+            ):
+                raise TypeError("'group_batches_members_per_init' must be an integer or None")
+
+            if members_per_init < 2:
+                raise ValueError("'group_batches_members_per_init' must be >= 2")
+
+            if self.batch_size % members_per_init != 0:
+                raise ValueError("'batch_size' must be divisible by 'group_batches_members_per_init'")
+
+            if self.channel_representation == "realization":
+                raise ValueError("'group_batches_members_per_init' requires realizations as samples, not channels")
+
+            if self.input_realization_avg:
+                raise ValueError("'group_batches_members_per_init' is incompatible with 'input_realization_avg'=True")
+
+        # ----------------------------------------------------------
+        # Ensemble CRPS compatibility
+        # ----------------------------------------------------------
+
+        if self.loss_name == "EmpiricalCRPSLoss":
+            if (
+                self.channel_representation != "realization"
+                and self.group_batches_members_per_init is None
+            ):
+                raise ValueError("'EmpiricalCRPSLoss' requires initialization-aware batch grouping or realization-as-channel inputs")
+
+            if (
+                self.channel_representation == "realization"
+                and self.output_realizations != "ensemble"
+            ):
+                raise ValueError("'EmpiricalCRPSLoss' requires ensemble outputs when realizations are represented as channels")
+
+            if self.target_mode in {
                 "residual_realization",
                 "anomaly_residual_realization",
-            }
-        ):
-            raise ValueError(
-                "'input_realization_avg' requires a deterministic target mode. "
-                "Use 'residual' or 'anomaly_residual' instead of its "
-                "'*_realization' variant."
-            )
+            }:
+                raise ValueError("'EmpiricalCRPSLoss' requires a common verification field across realizations")
 
-        if (
-            self.input_realization_avg
-            and self.channel_representation == "realization"
-        ):
-            raise ValueError(
-                "input_realization_avg removes the realization dimension, so "
-                "channel_representation='realization' is not applicable. "
-                "Use channel_representation='variable'"
-            )
+            if (
+                self.normalization_target_mean == "sample"
+                or self.normalization_target_std == "sample"
+            ):
+                raise ValueError("'EmpiricalCRPSLoss' does not support sample-dependent target normalization")
+
+            if self.torch_mask != "target":
+                raise ValueError("'EmpiricalCRPSLoss' requires 'torch_mask'='target'")
+
+        # ----------------------------------------------------------
+        # Validation monitoring and metric selection
+        # ----------------------------------------------------------
 
         if self.validation_monitor not in get_args(ValidationMonitor):
-            raise ValueError(
-                f"Unsupported validation_monitor="
-                f"{self.validation_monitor!r}"
-            )
+            raise ValueError(f"Unsupported 'validation_monitor': {self.validation_monitor!r}")
 
         if self.validation_monitor_space not in get_args(
             ValidationMonitorSpace
         ):
-            raise ValueError(
-                f"Unsupported validation_monitor_space="
-                f"{self.validation_monitor_space!r}"
-            )
+            raise ValueError(f"Unsupported 'validation_monitor_space': {self.validation_monitor_space!r}")
 
         if (
             self.validation_monitor_space == "physical"
             and self.validation_monitor not in {"rmse", "mae"}
         ):
-            raise ValueError("Physical validation monitoring is only supported for RMSE and MAE")
+            raise ValueError("'validation_monitor_space'='physical' is only supported for RMSE and MAE")
 
         for name, allowed in (
             ("metrics_train", DETERMINISTIC_METRICS),
@@ -1313,7 +1317,4 @@ class Settings:
             )
 
             if self.validation_monitor not in getattr(self, name):
-                raise ValueError(
-                    f"validation_monitor={self.validation_monitor!r} "
-                    f"must be included in {name}"
-                )
+                raise ValueError(f"'validation_monitor'={self.validation_monitor!r} must be included in '{name}'")
