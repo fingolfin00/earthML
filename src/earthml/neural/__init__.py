@@ -38,9 +38,9 @@ from .metrics import (
 from .module import (
     EarthMLLightningModule,
     EpochLoggingCallback,
+    GroupedBatchSampler,
     LearningRateChangePrinter,
     RichEarlyStopping,
-    SingleMonthBatchSampler,
     SplitDataModule,
 )
 from .nets import build_net
@@ -83,13 +83,13 @@ from .preprocessing import (
 from .utils import call_loss, resolve_loss
 
 __all__ = [
-    # Modules
+    # Classes
     "BaselineDataset",
     "EarthMLLightningModule",
     "EpochLoggingCallback",
+    "GroupedBatchSampler",
     "LeadtimeDatasets",
     "LearningRateChangePrinter",
-    # TorchMetrics
     "MaskedBias",
     "MaskedCRMSE",
     "MaskedGeoCRMSE",
@@ -111,31 +111,24 @@ __all__ = [
     "MaskedTemporalCorr",
     "MonthlyNormalize",
     "NeuralMember",
-    # Normalizers
     "Normalize",
-    # Callbacks
     "RichEarlyStopping",
-    "SingleMonthBatchSampler",
     "SplitDataModule",
-    # Torch datasets
     "XarrayDataset",
-    # Preprocessing
     "XarrayPair",
     "XarraySubset",
+
+    # Functions
     "average_input_realizations",
     "build_loss",
-    # Net
     "build_net",
-    # Fields
     "build_normalized_dataset",
-    # Loss
     "call_loss",
     "compute_leadtimes",
     "compute_valid_times",
     "convert_to_tensor",
     "convert_to_xarray",
     "dataset_kwargs_from_settings",
-    # Diagnostics
     "diagnostics",
     "drop_zero_valid_target_samples",
     "ensemble_encoder",

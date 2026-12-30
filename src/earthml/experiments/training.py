@@ -1,4 +1,5 @@
-import gc, shutil
+import gc
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from functools import partial
@@ -38,7 +39,6 @@ from ..neural import (
     build_net,
 )
 from ..profiling import TrainingProfiler
-
 from .artifacts import (
     ExperimentArtifacts,
     consolidation_marker,
@@ -349,7 +349,7 @@ def _core_train(
                 persistent_workers=None, # True if num_workers > 0
                 drop_last_train=False,
                 group_batches_by_month=s.group_batches_by_month,
-                # group_batches_by_month=(s.normalization == "monthly"),
+                group_batches_members_per_init=s.group_batches_members_per_init,
                 train_subsamples=s.train_subsamples,
                 val_subsamples=s.val_subsamples,
             )

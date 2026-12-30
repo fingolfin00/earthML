@@ -435,6 +435,7 @@ def training_recap(
             ),
             "shuffle_train_batch": datamodule.shuffle_train,
             "group_batches_by_month": datamodule.group_batches_by_month,
+            "group_batches_members_per_init": datamodule.group_batches_members_per_init,
             "drop_last_train": datamodule.drop_last_train,
         },
     )
@@ -673,11 +674,20 @@ def print_month_sampler_diagnostics(
             years = pd.DatetimeIndex(times).year
             unique_years = np.unique(years)
 
+            unique_times, member_counts = np.unique(
+                times,
+                return_counts=True,
+            )
+
             recap[f"Batch {batch_index + 1}"] = {
                 "months": torch.unique(months).tolist(),
                 "size": len(batch_indices),
                 "n_years": len(unique_years),
                 "years": unique_years.tolist(),
+                "n_initializations": len(unique_times),
+                "samples_per_initialization": (
+                    member_counts.tolist()
+                ),
             }
 
     log_renderable(

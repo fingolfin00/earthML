@@ -126,6 +126,7 @@ class Settings:
     loss_kwargs: dict = field(default_factory=dict)
 
     group_batches_by_month: bool = False
+    group_batches_members_per_init: int | None = None
 
     init_learning_rate: float = 3e-4
     weight_decay: float = 1e-4
@@ -697,7 +698,7 @@ class Settings:
         for key in ignore:
             config.pop(key, None)
 
-        # Round-trip through JSON to normalize tuples, Paths, enums, etc.
+        # Round-trip through JSON to normalize tuples, Paths, enums, etc
         return json.loads(
             json.dumps(
                 config,
@@ -1161,6 +1162,48 @@ class Settings:
                 raise TypeError(f"{name} must be an integer.")
             if value <= 0:
                 raise ValueError(f"{name} must be positive.")
+
+        # Batch grouping validation
+        if not isinstance(self.group_batches_by_month, bool):
+            raise TypeError(
+                "group_batches_by_month must be a bool."
+            )
+
+        members_per_init = self.group_batches_members_per_init
+
+        if members_per_init is not None:
+            if (
+                isinstance(members_per_init, bool)
+                or not isinstance(members_per_init, int)
+            ):
+                raise TypeError(
+                    "group_batches_members_per_init must be "
+                    "an integer or None."
+                )
+
+            if members_per_init < 2:
+                raise ValueError(
+                    "group_batches_members_per_init must be >= 2."
+                )
+
+            if self.batch_size % members_per_init != 0:
+                raise ValueError(
+                    "batch_size must be divisible by "
+                    "group_batches_members_per_init."
+                )
+
+            if self.channel_representation == "realization":
+                raise ValueError(
+                    "group_batches_members_per_init requires "
+                    "realizations to be represented as samples, "
+                    "not channels."
+                )
+
+            if self.input_realization_avg:
+                raise ValueError(
+                    "group_batches_members_per_init is incompatible "
+                    "with input_realization_avg=True."
+                )
 
         if not isinstance(self.interpolate_analysis, bool):
             raise TypeError("interpolate_analysis must be a bool.")

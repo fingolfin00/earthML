@@ -25,11 +25,9 @@ from ..base import (
     SplitStrategy,
 )
 from ..logging import get_logger
-
 from .baseline import BaselineDataset
 from .dataset import XarrayDataset, XarraySubset
 from .metrics import (
-    expand_mask_to,
     MaskedBias,
     MaskedCRMSE,
     MaskedGeoBias,
@@ -53,6 +51,7 @@ from .metrics import (
     MaskedSpectralPowerError,
     MaskedStdRatio,
     MaskedTemporalCorr,
+    expand_mask_to,
 )
 from .normalize import Normalize
 
@@ -508,9 +507,7 @@ class EarthMLLightningModule(L.LightningModule):
 
             if BASELINE_METRICS.intersection(physical_metrics):
                 if normalize_target is None or not normalize_target.fitted():
-                    raise ValueError(
-                        "Physical baseline metrics require a fitted target normalizer"
-                    )
+                    raise ValueError("Physical baseline metrics require a fitted target normalizer")
 
                 self.validation_target_normalizer = normalize_target
 
@@ -764,8 +761,8 @@ class EarthMLLightningModule(L.LightningModule):
             months=months,
         )
 
-        # Probabilistic losses may return distribution parameters.
-        # Metrics use only the predictive mean.
+        # Probabilistic losses may return distribution parameters
+        # Metrics use only the predictive mean
         if self.loss_name == "GaussianNLLFromLogits":
             mu, _ = torch.chunk(
                 pred,
@@ -1202,6 +1199,7 @@ class SplitDataModule(L.LightningDataModule):
         persistent_workers: bool | None = None,
         drop_last_train: bool = False,
         group_batches_by_month: bool = False,
+        group_batches_members_per_init: int | None = None,
         train_subsamples: int | None = None,
         val_subsamples: int | None = None,
     ) -> None:
@@ -1230,7 +1228,9 @@ class SplitDataModule(L.LightningDataModule):
         self.split_strategy = split_strategy
         self.shuffle_train = shuffle_train
         self.drop_last_train = drop_last_train
+
         self.group_batches_by_month = group_batches_by_month
+        self.group_batches_members_per_init = group_batches_members_per_init
 
         self.pin_memory = (
             torch.cuda.is_available()
@@ -1475,10 +1475,17 @@ class SplitDataModule(L.LightningDataModule):
     def train_dataloader(self) -> DataLoader:
         dataset = self.train_dataset
 
-        if self.group_batches_by_month:
-            batch_sampler = SingleMonthBatchSampler(
+        if (
+            self.group_batches_by_month
+            or self.group_batches_members_per_init is not None
+        ):
+            batch_sampler = GroupedBatchSampler(
                 dataset,
                 batch_size=self.batch_size,
+                group_batches_by_month=self.group_batches_by_month,
+                group_batches_members_per_init=(
+                    self.group_batches_members_per_init
+                ),
                 shuffle=self.shuffle_train,
                 drop_last=self.drop_last_train,
                 seed=self.seed,
@@ -1509,10 +1516,17 @@ class SplitDataModule(L.LightningDataModule):
             else self.val_dataset
         )
 
-        if self.group_batches_by_month:
-            batch_sampler = SingleMonthBatchSampler(
+        if (
+            self.group_batches_by_month
+            or self.group_batches_members_per_init is not None
+        ):
+            batch_sampler = GroupedBatchSampler(
                 dataset,
                 batch_size=self.batch_size,
+                group_batches_by_month=self.group_batches_by_month,
+                group_batches_members_per_init=(
+                    self.group_batches_members_per_init
+                ),
                 shuffle=False,
                 drop_last=False,
                 seed=self.seed,
@@ -1538,58 +1552,106 @@ class SplitDataModule(L.LightningDataModule):
     @property
     def train_dataset(self) -> XarrayDataset | XarraySubset:
         if self._train_dataset is None:
-            raise RuntimeError("setup() must be called before accessing train_dataset.")
+            raise RuntimeError("setup() must be called before accessing 'train_dataset'")
         return self._train_dataset
 
     @property
     def val_dataset(self) -> XarrayDataset | XarraySubset:
         if self._val_dataset is None:
-            raise RuntimeError("setup() must be called before accessing val_dataset.")
+            raise RuntimeError("setup() must be called before accessing 'val_dataset'")
         return self._val_dataset
 
+# ==========================================================
+# Grouped batch sampler
+# ==========================================================
 
-class SingleMonthBatchSampler(BatchSampler):
-    """Yield batches containing samples from exactly one calendar month"""
+class GroupedBatchSampler(BatchSampler):
+    """
+    Yield batches with optional calendar-month and ensemble
+    initialization grouping constraints.
+
+    group_batches_by_month:
+        All samples within a batch belong to the same calendar
+        month, potentially from different initialization years.
+
+    group_batches_members_per_init:
+        Each batch contains groups of a fixed number of ensemble
+        members belonging to the same initialization.
+
+    Both constraints can be applied simultaneously.
+
+    Incomplete ensemble groups are discarded. When shuffle=True,
+    member selection changes between epochs.
+
+    Batch size always refers to the total number of individual
+    network samples, not the number of initialization groups.
+    """
 
     def __init__(
         self,
         dataset: XarrayDataset | XarraySubset | BaselineDataset,
         batch_size: int,
         *,
+        group_batches_by_month: bool = False,
+        group_batches_members_per_init: int | None = None,
         shuffle: bool = True,
         drop_last: bool = False,
         seed: int = 42,
     ) -> None:
         if batch_size < 1:
-            raise ValueError(f"batch_size must be positive, got {batch_size}")
+            raise ValueError(f"'batch_size' must be positive, got {batch_size}")
+
+        if group_batches_members_per_init is not None:
+            if group_batches_members_per_init < 2:
+                raise ValueError("'group_batches_members_per_init' must be >= 2")
+
+            if batch_size % group_batches_members_per_init != 0:
+                raise ValueError("'batch_size' must be divisible by 'group_batches_members_per_init'")
 
         self.dataset = dataset
         self.batch_size = int(batch_size)
+
+        self.group_batches_by_month = group_batches_by_month
+        self.group_batches_members_per_init = group_batches_members_per_init
+
         self.shuffle = bool(shuffle)
         self.drop_last = bool(drop_last)
         self.seed = int(seed)
         self.epoch = 0
 
-        months = self._extract_months(dataset)
+        self.months = self._extract_months(dataset)
 
-        if len(months) != len(dataset):
+        if len(self.months) != len(dataset):
             raise ValueError(
-                f"Month count {len(months)} does not match "
-                f"dataset length {len(dataset)}"
+                f"Month count {len(self.months)} does not "
+                f"match dataset length {len(dataset)}"
             )
 
-        self.month_to_indices: dict[int, list[int]] = {}
-
-        for index, month in enumerate(months):
-            month = int(month)
-
-            if not 1 <= month <= 12:
-                raise ValueError(f"Invalid month {month} at sample {index}")
-
-            self.month_to_indices.setdefault(month, []).append(index)
-
-        if not self.month_to_indices:
+        if len(dataset) == 0:
             raise ValueError("Dataset contains no samples")
+
+        if torch.any(
+            (self.months < 1) | (self.months > 12)
+        ):
+            raise ValueError("Dataset contains invalid calendar months")
+
+        # ------------------------------------------------------
+        # Construct sampling partitions
+        # ------------------------------------------------------
+
+        if self.group_batches_members_per_init is None:
+            self.partitions = self._sample_partitions()
+            self.groups_per_init = 1
+
+        else:
+            (
+                self.partitions,
+                self.groups_per_init,
+            ) = self._initialization_partitions()
+
+    # ----------------------------------------------------------
+    # Dataset metadata
+    # ----------------------------------------------------------
 
     @staticmethod
     def _extract_months(
@@ -1601,67 +1663,240 @@ class SingleMonthBatchSampler(BatchSampler):
         )
 
         if months.ndim != 1:
-            raise ValueError(f"Expected months shape (N,), got {tuple(months.shape)}")
+            raise ValueError(f"Expected months shape (N,), got {months.shape}")
 
         return months
 
-    def set_epoch(self, epoch: int) -> None:
+    # ----------------------------------------------------------
+    # Individual sample partitions
+    # ----------------------------------------------------------
+
+    def _sample_partitions(
+        self,
+    ) -> dict[int, list[list[int]]]:
+        partitions = {}
+
+        for index, month in enumerate(self.months.tolist()):
+            key = (
+                month
+                if self.group_batches_by_month
+                else 0
+            )
+
+            partitions.setdefault(
+                key,
+                [],
+            ).append([index])
+
+        return partitions
+
+    # ----------------------------------------------------------
+    # Initialization partitions
+    # ----------------------------------------------------------
+
+    def _initialization_partitions(
+        self,
+    ) -> tuple[dict[int, list[list[int]]], int]:
+        dataset = self.dataset
+
+        # BaselineDataset preserves the underlying sample indices
+        if isinstance(dataset, BaselineDataset):
+            dataset = dataset.dataset
+
+        samples_per_init = dataset.samples_per_init
+        members_per_group = self.group_batches_members_per_init
+
+        assert members_per_group is not None
+
+        if members_per_group > samples_per_init:
+            raise ValueError(
+                f"Requested {members_per_group} members per group, "
+                f"but the dataset contains only "
+                f"{samples_per_init} samples per initialization"
+            )
+
+        # Resolve local sample indices to parent initialization
+        # indices, including potentially reordered subsets
+        if isinstance(dataset, XarraySubset):
+            parent_indices = dataset.indices
+        else:
+            parent_indices = range(len(dataset))
+
+        init_to_indices = {}
+
+        for local_index, parent_index in enumerate(parent_indices):
+            init_index = parent_index // samples_per_init
+
+            init_to_indices.setdefault(
+                init_index,
+                [],
+            ).append(local_index)
+
+        partitions = {}
+
+        for init_index, indices in init_to_indices.items():
+            if len(indices) != samples_per_init:
+                raise ValueError(
+                    f"Initialization {init_index} contains "
+                    f"{len(indices)} samples, expected "
+                    f"{samples_per_init}"
+                )
+
+            months = self.months[indices]
+
+            if torch.unique(months).numel() != 1:
+                raise ValueError(f"Initialization {init_index} contains inconsistent calendar months")
+
+            key = (
+                int(months[0])
+                if self.group_batches_by_month
+                else 0
+            )
+
+            partitions.setdefault(
+                key,
+                [],
+            ).append(indices)
+
+        groups_per_init = (
+            samples_per_init // members_per_group
+        )
+
+        return partitions, groups_per_init
+
+    # ----------------------------------------------------------
+    # Epoch control
+    # ----------------------------------------------------------
+
+    def set_epoch(
+        self,
+        epoch: int,
+    ) -> None:
         self.epoch = int(epoch)
+
+    def _shuffle_indices(
+        self,
+        indices: list[int],
+        generator: torch.Generator,
+    ) -> list[int]:
+        if not self.shuffle:
+            return indices
+
+        permutation = torch.randperm(
+            len(indices),
+            generator=generator,
+        ).tolist()
+
+        return [
+            indices[index]
+            for index in permutation
+        ]
+
+    # ----------------------------------------------------------
+    # Batch generation
+    # ----------------------------------------------------------
 
     def __iter__(self) -> Iterator[list[int]]:
         generator = torch.Generator()
         generator.manual_seed(self.seed + self.epoch)
 
-        batches: list[list[int]] = []
+        members_per_group = (
+            self.group_batches_members_per_init or 1
+        )
 
-        for month in sorted(self.month_to_indices):
-            indices = torch.as_tensor(
-                self.month_to_indices[month],
-                dtype=torch.long,
-            )
+        groups_per_batch = (
+            self.batch_size // members_per_group
+        )
 
-            if self.shuffle:
-                permutation = torch.randperm(
-                    len(indices),
-                    generator=generator,
+        batches = []
+
+        for key in sorted(self.partitions):
+            initialization_groups = self.partitions[key]
+
+            # Shuffle members independently within each initialization
+            if self.group_batches_members_per_init is not None:
+                initialization_groups = [
+                    self._shuffle_indices(
+                        indices,
+                        generator,
+                    )
+                    for indices in initialization_groups
+                ]
+
+            # One group from each initialization per round
+            for group_index in range(self.groups_per_init):
+                start = group_index * members_per_group
+                stop = start + members_per_group
+
+                groups = [
+                    indices[start:stop]
+                    for indices in initialization_groups
+                ]
+
+                order = self._shuffle_indices(
+                    list(range(len(groups))),
+                    generator,
                 )
-                indices = indices[permutation]
 
-            for start in range(0, len(indices), self.batch_size):
-                batch = indices[
-                    start : start + self.batch_size
-                ].tolist()
+                for offset in range(
+                    0,
+                    len(order),
+                    groups_per_batch,
+                ):
+                    batch_groups = order[
+                        offset : offset + groups_per_batch
+                    ]
 
-                if len(batch) < self.batch_size and self.drop_last:
-                    continue
+                    if (
+                        len(batch_groups) < groups_per_batch
+                        and self.drop_last
+                    ):
+                        continue
 
-                batches.append(batch)
+                    batch = [
+                        sample_index
+                        for index in batch_groups
+                        for sample_index in groups[index]
+                    ]
 
-        # Mix the order of months/batches, batch contents remain month-homogeneous
-        if self.shuffle and batches:
-            order = torch.randperm(
-                len(batches),
-                generator=generator,
-            ).tolist()
+                    batches.append(batch)
 
-            batches = [batches[index] for index in order]
+        # Shuffle complete batches without breaking any calendar-month or initialization constraints
+        order = self._shuffle_indices(
+            list(range(len(batches))),
+            generator,
+        )
 
-        # Produce a different deterministic order next epoch even when Lightning does not explicitly call set_epoch()
         self.epoch += 1
 
-        yield from batches
+        for index in order:
+            yield batches[index]
+
+    # ----------------------------------------------------------
+    # Number of batches
+    # ----------------------------------------------------------
 
     def __len__(self) -> int:
+        members_per_group = (
+            self.group_batches_members_per_init or 1
+        )
+
+        groups_per_batch = (
+            self.batch_size // members_per_group
+        )
+
         total = 0
 
-        for indices in self.month_to_indices.values():
-            count = len(indices)
+        for groups in self.partitions.values():
+            count = len(groups)
 
             if self.drop_last:
-                total += count // self.batch_size
+                batches = count // groups_per_batch
             else:
-                total += (
-                    count + self.batch_size - 1
-                ) // self.batch_size
+                batches = (
+                    count + groups_per_batch - 1
+                ) // groups_per_batch
+
+            total += self.groups_per_init * batches
 
         return total
