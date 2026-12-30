@@ -1252,7 +1252,11 @@ class Settings:
                 "residual_realization",
                 "anomaly_residual_realization",
             }:
-                raise ValueError("'EmpiricalCRPSLoss' requires a common verification field across realizations")
+                if self.channel_representation == "realization":
+                    raise ValueError("'EmpiricalCRPSLoss' with realization-specific targets requires realizations as samples")
+
+                if self.target_realization_avg:
+                    raise ValueError("'EmpiricalCRPSLoss' with realization-specific targets requires 'target_realization_avg'=False")
 
             if (
                 self.normalization_target_mean == "sample"

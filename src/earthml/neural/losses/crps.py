@@ -28,8 +28,18 @@ class EmpiricalCRPSLoss(nn.Module):
             (B, C, T * R, H, W)
             packed_dim=2
 
-    The target and validity mask must be identical across
-    realizations at each valid location.
+    The validity mask must be identical across realizations.
+
+    By default, the verification field must also be identical
+    across realizations.
+
+    When realization_specific_targets=True, predictions and
+    targets represent member-specific corrections. CRPS is
+    evaluated on prediction errors against a common zero
+    verification field.
+
+    Target normalization must use a common scale across
+    realizations.
 
     The final reduction is a masked mean, optionally weighted
     by cosine latitude.
@@ -42,6 +52,7 @@ class EmpiricalCRPSLoss(nn.Module):
         latitudes: torch.Tensor | None = None,
         eps: float = 1e-12,
         fair: bool = False,
+        realization_specific_targets: bool = False,
     ) -> None:
         super().__init__()
 
@@ -58,6 +69,7 @@ class EmpiricalCRPSLoss(nn.Module):
         self.packed_dim = int(packed_dim)
         self.eps = float(eps)
         self.fair = bool(fair)
+        self.realization_specific_targets = bool(realization_specific_targets)
 
         if latitudes is not None:
             latitudes = torch.as_tensor(
@@ -184,10 +196,9 @@ class EmpiricalCRPSLoss(nn.Module):
         realizations = self.num_realizations
 
         # ------------------------------------------------------
-        # Common verification field
+        # Common validity mask
         # ------------------------------------------------------
 
-        target_base = target.select(rdim, 0)
         valid_base = valid.select(rdim, 0)
 
         if not torch.equal(
@@ -207,18 +218,28 @@ class EmpiricalCRPSLoss(nn.Module):
             0.0,
         )
 
-        target_base = target_base.masked_fill(
-            ~valid_base,
-            0.0,
-        )
+        # ------------------------------------------------------
+        # Common verification field
+        # ------------------------------------------------------
 
-        if not torch.allclose(
-            target,
-            target_base.unsqueeze(rdim).expand_as(target),
-            rtol=1e-5,
-            atol=1e-6,
-        ):
-            raise ValueError("CRPS requires a common verification field across realizations")
+        if self.realization_specific_targets:
+            # Prediction minus target is the corrected forecast error, irrespective of the member-specific baseline
+            prediction = prediction - target
+
+            target_base = torch.zeros_like(
+                target.select(rdim, 0)
+            )
+
+        else:
+            target_base = target.select(rdim, 0)
+
+            if not torch.allclose(
+                target,
+                target_base.unsqueeze(rdim).expand_as(target),
+                rtol=1e-5,
+                atol=1e-6,
+            ):
+                raise ValueError("CRPS requires a common verification field across realizations")
 
         # ------------------------------------------------------
         # Observation term

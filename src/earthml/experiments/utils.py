@@ -81,6 +81,12 @@ def make_net_kwargs(
 
         loss_kwargs["packed_dim"] = packed_dim
         loss_kwargs["num_realizations"] = num_realizations
+        loss_kwargs["realization_specific_targets"] = (
+            s.target_mode in {
+                "residual_realization",
+                "anomaly_residual_realization",
+            }
+        )
 
     # ----------------------------------------------------------
     # Spatial patching
