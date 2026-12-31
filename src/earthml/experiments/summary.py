@@ -470,6 +470,17 @@ def training_recap(
             "norm_layer": s.training_norm,
             "target_to_input_indices": (
                 train_dataset.target_to_input_channel_indices()
+                if (
+                    (
+                        s.normalization_target_mean == "sample"
+                        and s.sample_target_mean == "input"
+                    )
+                    or (
+                        s.normalization_target_std == "sample"
+                        and s.sample_target_std == "input"
+                    )
+                )
+                else None
             ),
         },
     )
