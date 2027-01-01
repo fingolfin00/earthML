@@ -241,6 +241,17 @@ def finalize_ablation_settings(
         else:
             name, s, output_suffix = configuration
 
+        # Exclude the primary forecast variable from auxiliary inputs
+        if s.var_fc in s.extra_input_variables:
+            s = replace(
+                s,
+                extra_input_variables=tuple(
+                    var
+                    for var in s.extra_input_variables
+                    if var != s.var_fc
+                ),
+            )
+
         s.validate_resolved()
 
         # Resolve automatic or explicit output suffix
