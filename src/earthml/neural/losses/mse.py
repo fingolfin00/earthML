@@ -212,6 +212,145 @@ class GeoMaskedMSELoss(nn.Module):
         return numerator / denom
 
 # ==========================================================
+# GeoMaskedEnsembleMeanMSELoss
+# ==========================================================
+
+class GeoMaskedEnsembleMeanMSELoss(GeoMaskedMSELoss):
+    """
+    Geographically weighted MSE of the ensemble mean.
+
+    Realizations are packed into an existing tensor dimension,
+    with realization as the fastest sub-index.
+
+    Supported layouts:
+
+        Batch-packed:
+            (B * R, C, H, W)
+            packed_dim=0
+
+        Channel-packed:
+            (B, C * R, H, W)
+            packed_dim=1
+
+    Prediction errors are averaged across realizations before
+    computing squared errors.
+
+    Supports both common and realization-specific targets,
+    provided target normalization uses a common scale across
+    realizations.
+
+    The validity mask must be identical across realizations.
+    """
+
+    def __init__(
+        self,
+        num_realizations: int,
+        latitudes: torch.Tensor,
+        packed_dim: int = 0,
+        eps: float = 1e-12,
+        persistent: bool = True,
+    ) -> None:
+        super().__init__(
+            latitudes=latitudes,
+            eps=eps,
+            persistent=persistent,
+        )
+
+        if num_realizations < 2:
+            raise ValueError("'num_realizations' must be >= 2")
+
+        if eps <= 0:
+            raise ValueError("'eps' must be positive")
+
+        self.num_realizations = int(num_realizations)
+        self.packed_dim = int(packed_dim)
+
+    # ----------------------------------------------------------
+    # Loss
+    # ----------------------------------------------------------
+
+    def forward(
+        self,
+        y_pred: torch.Tensor,
+        y_true: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if y_pred.shape != y_true.shape:
+            raise ValueError(f"Prediction shape {y_pred.shape} does not match target shape {y_true.shape}")
+
+        if y_pred.ndim != 4:
+            raise ValueError("GeoMaskedEnsembleMeanMSELoss requires 4D tensors")
+
+        pdim = self.packed_dim
+
+        if pdim < 0:
+            pdim += y_pred.ndim
+
+        if pdim not in (0, 1):
+            raise ValueError(f"Unsupported 'packed_dim'={self.packed_dim}")
+
+        realizations = self.num_realizations
+        size = y_pred.shape[pdim]
+
+        if size % realizations != 0:
+            raise ValueError(f"Packed dimension size {size} is not divisible by {realizations}")
+
+        rdim = pdim + 1
+
+        # ------------------------------------------------------
+        # Ensemble representation
+        # ------------------------------------------------------
+
+        mask = expand_mask_to(
+            y_true,
+            mask,
+        )
+
+        errors = (
+            y_pred.float().masked_fill(~mask, 0.0)
+            - y_true.float().masked_fill(~mask, 0.0)
+        )
+
+        shape = (
+            size // realizations,
+            realizations,
+        )
+
+        errors = errors.unflatten(
+            pdim,
+            shape,
+        )
+
+        valid = mask.unflatten(
+            pdim,
+            shape,
+        )
+
+        # ------------------------------------------------------
+        # Common validity mask
+        # ------------------------------------------------------
+
+        valid_base = valid.select(rdim, 0)
+
+        if not torch.equal(
+            valid,
+            valid_base.unsqueeze(rdim).expand_as(valid),
+        ):
+            raise ValueError("Ensemble-mean MSE requires identical validity masks across realizations")
+
+        # ------------------------------------------------------
+        # Ensemble-mean error
+        # ------------------------------------------------------
+
+        mean_error = errors.mean(dim=rdim)
+
+        return super().forward(
+            mean_error,
+            torch.zeros_like(mean_error),
+            mask=valid_base,
+        )
+
+# ==========================================================
 # GeoMaskedHuberLoss
 # ==========================================================
 

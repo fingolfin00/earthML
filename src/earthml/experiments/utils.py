@@ -1,9 +1,9 @@
 import logging
+
 import torch
 
 from ..base import Settings
 from ..neural import XarrayDataset
-
 
 LOG_EXTERNAL_LOGGERS = (
     "lightning",
@@ -32,6 +32,7 @@ def make_net_kwargs(
 
     losses_with_latitudes = {
         "GeoMSELoss",
+        "GeoMaskedEnsembleMeanMSELoss",
         "GeoMaskedMSELoss",
         "GeoMaskedHuberLoss",
         "GeoMaskedMSEMultiScaleLoss",
@@ -47,14 +48,17 @@ def make_net_kwargs(
     # Ensemble loss configuration
     # ----------------------------------------------------------
 
-    if s.loss_name == "EmpiricalCRPSLoss":
+    if s.loss_name in {
+        "EmpiricalCRPSLoss",
+        "GeoMaskedEnsembleMeanMSELoss",
+    }:
         if s.channel_representation == "realization":
             packed_dim = 1
 
             # The target dataset can be deterministic even when the network predicts an ensemble
             realization_dim = train_dataset.input_ds.earthml.guessed_dims.realization
             if realization_dim is None:
-                raise ValueError("EmpiricalCRPSLoss requires ensemble inputs")
+                raise ValueError(f"'{s.loss_name}' requires ensemble inputs")
 
             num_realizations = train_dataset.input_ds.sizes[realization_dim]
 
@@ -64,15 +68,14 @@ def make_net_kwargs(
             num_realizations = s.group_batches_members_per_init
 
             if num_realizations is None:
-                raise ValueError("EmpiricalCRPSLoss requires 'group_batches_members_per_init'")
+                raise ValueError("'EmpiricalCRPSLoss' requires 'group_batches_members_per_init'")
 
             if (
                 train_dataset.samples_per_init
                 % num_realizations != 0
             ):
                 raise ValueError(
-                    f"Ensemble size "
-                    f"{train_dataset.samples_per_init} must be "
+                    f"Ensemble size {train_dataset.samples_per_init} must be "
                     f"divisible by group size {num_realizations}."
                 )
 
@@ -81,12 +84,14 @@ def make_net_kwargs(
 
         loss_kwargs["packed_dim"] = packed_dim
         loss_kwargs["num_realizations"] = num_realizations
-        loss_kwargs["realization_specific_targets"] = (
-            s.target_mode in {
-                "residual_realization",
-                "anomaly_residual_realization",
-            }
-        )
+
+        if s.loss_name == "EmpiricalCRPSLoss":
+            loss_kwargs["realization_specific_targets"] = (
+                s.target_mode in {
+                    "residual_realization",
+                    "anomaly_residual_realization",
+                }
+            )
 
     # ----------------------------------------------------------
     # Spatial patching
@@ -97,9 +102,7 @@ def make_net_kwargs(
             loss_kwargs.pop("spatial_patch_size_degrees")
         )
         if spatial_patch_size_degrees <= 0:
-            raise ValueError(
-                "spatial_patch_size_degrees must be positive"
-            )
+            raise ValueError("'spatial_patch_size_degrees' must be positive")
         loss_kwargs["patch_size"] = max(
             1,
             round(spatial_patch_size_degrees / grid_spacing),
@@ -107,10 +110,7 @@ def make_net_kwargs(
 
     if s.loss_name == "GeoMaskedMSEMultiScaleLoss":
         if "scales_degrees" not in loss_kwargs:
-            raise ValueError(
-                "GeoMaskedMSEMultiScaleLoss requires "
-                "loss_kwargs['scales_degrees']"
-            )
+            raise ValueError("'GeoMaskedMSEMultiScaleLoss' requires loss_kwargs['scales_degrees']")
 
         scales_degrees = loss_kwargs.pop("scales_degrees")
         pool_kernel_sizes = []
@@ -126,9 +126,7 @@ def make_net_kwargs(
 
             pool_kernel_sizes.append(kernel_size)
 
-        loss_kwargs["pool_kernel_sizes"] = tuple(
-            pool_kernel_sizes
-        )
+        loss_kwargs["pool_kernel_sizes"] = tuple(pool_kernel_sizes)
 
     base_loss_params = {
         "loss": loss_kwargs,

@@ -42,7 +42,6 @@ from ..neural import (
     save_normalized_fields,
     target_to_physical,
 )
-
 from .artifacts import (
     ExperimentArtifacts,
     consolidation_marker,
@@ -150,7 +149,9 @@ def test_predictions(
     # Use one baseline definition for both diagnostics and saved tensors
     # Preserve the previous behavior of skipping anomaly baselines in diagnostics when normalized saving is disabled
     if save_normalized or s.target_mode in {
-        "analysis", "residual", "residual_realization",
+        "analysis",
+        "residual",
+        "residual_realization",
     }:
         baseline_norm = get_normalized_baseline(
             s=s,
@@ -168,8 +169,7 @@ def test_predictions(
     ):
         raise ValueError(
             "Diagnostic baseline shape mismatch: "
-            f"{baseline_norm.shape} != "
-            f"{targets_norm.shape}"
+            f"{baseline_norm.shape} != {targets_norm.shape}"
         )
 
     diagnostic_table = diagnostics(
@@ -700,12 +700,13 @@ def _core_inference(
                     )
 
                 if (
-                    s.loss_name == "EmpiricalCRPSLoss"
+                    s.loss_name in {
+                        "EmpiricalCRPSLoss",
+                        "GeoMaskedEnsembleMeanMSELoss",
+                    }
                     and s.channel_representation != "realization"
                 ):
-                    members_per_init = (
-                        s.group_batches_members_per_init
-                    )
+                    members_per_init = s.group_batches_members_per_init
 
                     if (
                         members_per_init is None
@@ -836,7 +837,7 @@ def consolidate_setting(
     *,
     options: InferenceSettings | None = None,
 ) -> None:
-    """Validate complete inference outputs and consolidate a configuration."""
+    """Validate complete inference outputs and consolidate a configuration"""
 
     if options is None:
         options = InferenceSettings()
@@ -850,9 +851,14 @@ def consolidate_setting(
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ), configuration_scope(s, exclusive=True):
         if consolidation_is_complete(s, options):
-            logger.info("Consolidated predictions already complete: %s", s.output_name)
+            logger.info(
+                "Consolidated predictions already complete: %s",
+                s.output_name,
+            )
+
             if options.remove_intermediate_predictions:
                 _remove_intermediate_predictions(s)
+
             return
 
         consolidation_marker(s).unlink(missing_ok=True)
@@ -871,7 +877,7 @@ def consolidate_setting(
         if not options.save_normalized_fields:
             for partition in ("train", "val", "test"):
                 _remove_prediction_store(
-                    s.output_dir / f"{partition}_normalized.zarr"
+                    s.output_dir / f"{partition}_normalized.zarr",
                 )
 
         for partition, records in prediction_records(s).items():
@@ -910,9 +916,7 @@ def consolidate_setting(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         )
 
-        logger.print(
-            f"[green]Consolidation completed: {s.output_name}[/green]"
-        )
+        logger.print(f"[green]Consolidation completed: {s.output_name}[/green]")
 
         # Remove intermediate stores only after successful consolidation
         if options.remove_intermediate_predictions:

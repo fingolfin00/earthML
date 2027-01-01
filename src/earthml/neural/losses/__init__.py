@@ -1,5 +1,6 @@
 from .crps import EmpiricalCRPSLoss
 from .mse import (
+    GeoMaskedEnsembleMeanMSELoss,
     GeoMaskedHuberLoss,
     GeoMaskedMSELoss,
     GeoMaskedMSEMultiScaleLoss,
@@ -15,8 +16,9 @@ __all__ = [
     "EmpiricalCRPSLoss",
     "GaussianNLLFromLogits",
     "GeoMSELoss",
-    "GeoMaskedMSELoss",
+    "GeoMaskedEnsembleMeanMSELoss",
     "GeoMaskedHuberLoss",
+    "GeoMaskedMSELoss",
     "GeoMaskedMSEMultiScaleLoss",
     "MaskedMSELoss",
     "SpatialCVaRMSELoss",

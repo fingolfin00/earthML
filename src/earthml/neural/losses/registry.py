@@ -2,17 +2,18 @@ import importlib
 from typing import Any
 
 _LOSSES: dict[str, str] = {
-    "MSELoss"                   : "torch.nn:MSELoss",
-    "MaskedMSELoss"             : "earthml.neural.losses.mse:MaskedMSELoss",
-    "GeoMSELoss"                : "earthml.neural.losses.mse:GeoMSELoss",
-    "GeoMaskedMSELoss"          : "earthml.neural.losses.mse:GeoMaskedMSELoss",
-    "HuberLoss"                 : "torch.nn:HuberLoss",
-    "GeoMaskedHuberLoss"        : "earthml.neural.losses.mse:GeoMaskedHuberLoss",
-    "GeoMaskedMSEMultiScaleLoss": "earthml.neural.losses.mse:GeoMaskedMSEMultiScaleLoss",
-    "SpatialCVaRMSELoss"        : "earthml.neural.losses.mse:SpatialCVaRMSELoss",
-    "SpatialDegradationMSELoss" : "earthml.neural.losses.mse:SpatialDegradationMSELoss",
-    "EmpiricalCRPSLoss"         : "earthml.neural.losses.crps:EmpiricalCRPSLoss",
-    "GaussianNLLFromLogits"     : "earthml.neural.losses.nll:GaussianNLLFromLogits", # TODO not working
+    "MSELoss"                       : "torch.nn:MSELoss",
+    "MaskedMSELoss"                 : "earthml.neural.losses.mse:MaskedMSELoss",
+    "GeoMSELoss"                    : "earthml.neural.losses.mse:GeoMSELoss",
+    "GeoMaskedMSELoss"              : "earthml.neural.losses.mse:GeoMaskedMSELoss",
+    "GeoMaskedEnsembleMeanMSELoss"  : "earthml.neural.losses.mse:GeoMaskedEnsembleMeanMSELoss",
+    "HuberLoss"                     : "torch.nn:HuberLoss",
+    "GeoMaskedHuberLoss"            : "earthml.neural.losses.mse:GeoMaskedHuberLoss",
+    "GeoMaskedMSEMultiScaleLoss"    : "earthml.neural.losses.mse:GeoMaskedMSEMultiScaleLoss",
+    "SpatialCVaRMSELoss"            : "earthml.neural.losses.mse:SpatialCVaRMSELoss",
+    "SpatialDegradationMSELoss"     : "earthml.neural.losses.mse:SpatialDegradationMSELoss",
+    "EmpiricalCRPSLoss"             : "earthml.neural.losses.crps:EmpiricalCRPSLoss",
+    "GaussianNLLFromLogits"         : "earthml.neural.losses.nll:GaussianNLLFromLogits", # TODO not working
 }
 
 

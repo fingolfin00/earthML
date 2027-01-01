@@ -12,25 +12,25 @@ from lightning.fabric.plugins.precision.precision import (
 )
 
 from .definitions import (
-    ClimPeriod,
-    LeadtimeUnit,
-    NormalizationMode,
-    SplitStrategy,
-    TargetMode,
-    ValidationMonitor,
-    ValidationMonitorSpace,
-    DeterministicMetric,
-    EvaluationMetric,
-    PhysicalMetric,
     DEFAULT_METRICS_TEST,
     DEFAULT_METRICS_TRAIN,
     DEFAULT_METRICS_VALIDATION,
     DEFAULT_METRICS_VALIDATION_PHYSICAL,
-    METRIC_SELECTION_FIELDS,
     DETERMINISTIC_METRICS,
     ENSEMBLE_METRICS,
     EVALUATION_METRICS,
+    METRIC_SELECTION_FIELDS,
     PHYSICAL_METRICS,
+    ClimPeriod,
+    DeterministicMetric,
+    EvaluationMetric,
+    LeadtimeUnit,
+    NormalizationMode,
+    PhysicalMetric,
+    SplitStrategy,
+    TargetMode,
+    ValidationMonitor,
+    ValidationMonitorSpace,
 )
 from .persistence import atomic_write_text
 
@@ -1232,15 +1232,18 @@ class Settings:
                 raise ValueError("'group_batches_members_per_init' is incompatible with 'input_realization_avg'=True")
 
         # ----------------------------------------------------------
-        # Ensemble CRPS compatibility
+        # Ensemble loss compatibility
         # ----------------------------------------------------------
 
-        if self.loss_name == "EmpiricalCRPSLoss":
+        if self.loss_name in {
+            "EmpiricalCRPSLoss",
+            "GeoMaskedEnsembleMeanMSELoss",
+        }:
             if (
                 self.channel_representation != "realization"
                 and self.group_batches_members_per_init is None
             ):
-                raise ValueError("'EmpiricalCRPSLoss' requires initialization-aware batch grouping or realization-as-channel inputs")
+                raise ValueError(f"'{self.loss_name}' requires initialization-aware batch grouping or realization-as-channel inputs")
 
             if (
                 self.channel_representation == "realization"
